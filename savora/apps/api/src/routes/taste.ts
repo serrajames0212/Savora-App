@@ -1,0 +1,205 @@
+/**
+ * Onboarding, Taste Genome view, corrections and "what Paliato learned".
+ * Numbers come only from the deterministic taste engine.
+ */
+import { Router, Response } from 'express';
+import { z } from 'zod';
+import { Prisma } from '@prisma/client';
+import { EMPTY_ANSWERS, ONBOARDING_VERSION, onboardingIsSufficient, type OnboardingAnswers } from '@paliato/shared-types';
+import prisma from '../lib/prisma';
+import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { track } from '../lib/events';
+import { addEvidence, loadEvidence, loadProfile, persistProfile, profileView } from '../services/taste/store';
+import { describeEvidence, diffProfiles } from '../services/taste/learning';
+import { BEHAVIOUR_AXES, FLAVOR_DIMS, TEXTURES, normaliseCuisine } from '../services/taste/dimensions';
+import { EVIDENCE_WEIGHT } from '../services/taste/profile';
+
+const router = Router();
+router.use(authMiddleware);
+
+const answersSchema = z
+  .object({
+    version: z.number().optional(),
+    allergies: z.array(z.string().max(40)).max(30).default([]),
+    allergiesNone: z.boolean().default(false),
+    dietary: z.array(z.string().max(40)).max(20).default([]),
+    dietaryNone: z.boolean().default(false),
+    dislikes: z.array(z.string().max(60)).max(40).default([]),
+    cuisinesLoved: z.array(z.string().max(40)).max(30).default([]),
+    cuisinesCurious: z.array(z.string().max(40)).max(30).default([]),
+    foods: z.record(z.enum(['love', 'like', 'meh', 'dislike', 'untried'])).default({}),
+    contrasts: z.record(z.enum(['a', 'b', 'both', 'depends', 'untried'])).default({}),
+    cooking: z.object({ confidence: z.enum(['beginner', 'comfortable', 'confident', 'expert']).nullable().optional(), weeknightMinutes: z.number().min(5).max(240).nullable().optional() }).passthrough().default({}),
+    style: z.record(z.unknown()).default({}),
+    fineTune: z.record(z.number().min(0).max(100)).optional(),
+  })
+  .passthrough();
+
+function cleanAnswers(raw: unknown): OnboardingAnswers {
+  const a = answersSchema.parse(raw) as unknown as OnboardingAnswers;
+  return { ...EMPTY_ANSWERS, ...a, version: ONBOARDING_VERSION };
+}
+
+// ─── onboarding progress (server-side resume) ──────────────────────────────
+
+router.get('/onboarding', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const [progress, user] = await Promise.all([
+    prisma.onboardingProgress.findUnique({ where: { userId } }),
+    prisma.user.findUnique({ where: { id: userId }, select: { onboardingComplete: true } }),
+  ]);
+  res.json({ complete: user?.onboardingComplete ?? false, step: progress?.step ?? 0, answers: progress?.answers ?? null, version: ONBOARDING_VERSION });
+});
+
+router.put('/onboarding', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const body = z.object({ step: z.number().int().min(0).max(50), answers: z.unknown() }).safeParse(req.body);
+  if (!body.success) return void res.status(400).json({ error: 'Invalid progress' });
+  const answers = cleanAnswers(body.data.answers ?? {});
+  const existing = await prisma.onboardingProgress.findUnique({ where: { userId } });
+  await prisma.onboardingProgress.upsert({
+    where: { userId },
+    create: { userId, step: body.data.step, answers: answers as unknown as Prisma.InputJsonValue },
+    update: { step: body.data.step, answers: answers as unknown as Prisma.InputJsonValue },
+  });
+  if (!existing) track(userId, 'onboarding_started');
+  res.json({ ok: true });
+});
+
+router.post('/onboarding/complete', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  let answers: OnboardingAnswers;
+  try {
+    answers = cleanAnswers(req.body?.answers ?? req.body);
+  } catch {
+    return void res.status(400).json({ error: 'Some answers could not be read. Please check the last step.' });
+  }
+  const sufficiency = onboardingIsSufficient(answers);
+  if (!sufficiency.ok) return void res.status(422).json({ error: 'A few answers are still needed.', missing: sufficiency.missing });
+
+  answers.dislikes = answers.dislikes.map((d) => d.trim().toLowerCase()).filter(Boolean);
+  answers.cuisinesLoved = answers.cuisinesLoved.map((c) => normaliseCuisine(c) ?? c);
+  answers.cuisinesCurious = answers.cuisinesCurious.map((c) => normaliseCuisine(c) ?? c);
+
+  // Answers and dietary profile are stored first; onboarding is only marked
+  // complete after the computed profile has been written successfully.
+  await prisma.$transaction([
+    prisma.tasteAnswers.upsert({
+      where: { userId },
+      create: { userId, version: ONBOARDING_VERSION, answers: answers as unknown as Prisma.InputJsonValue, completedAt: new Date() },
+      update: { version: ONBOARDING_VERSION, answers: answers as unknown as Prisma.InputJsonValue, completedAt: new Date() },
+    }),
+    prisma.dietaryProfile.upsert({
+      where: { userId },
+      create: { userId, allergies: answers.allergies, restrictions: answers.dietary, dislikes: answers.dislikes, noneConfirmed: answers.allergiesNone && answers.dietaryNone },
+      update: { allergies: answers.allergies, restrictions: answers.dietary, dislikes: answers.dislikes, noneConfirmed: answers.allergiesNone && answers.dietaryNone },
+    }),
+  ]);
+  const profile = await persistProfile(userId, 'onboarding');
+  if (!profile) return void res.status(500).json({ error: 'Your profile could not be built. Your answers are saved; please try again.' });
+  await prisma.user.update({ where: { id: userId }, data: { onboardingComplete: true } });
+  await prisma.onboardingProgress.deleteMany({ where: { userId } });
+  track(userId, 'onboarding_completed', { foods: Object.keys(answers.foods).length });
+  res.json({ profile: await profileView(userId, profile) });
+});
+
+// ─── profile ───────────────────────────────────────────────────────────────
+
+router.get('/profile', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const p = await loadProfile(userId);
+  if (!p) return void res.status(404).json({ error: 'No taste profile yet', needsOnboarding: true });
+  res.json({ profile: await profileView(userId, p) });
+});
+
+router.get('/answers', async (req: AuthRequest, res: Response) => {
+  const row = await prisma.tasteAnswers.findUnique({ where: { userId: req.userId! } });
+  res.json({ answers: row?.answers ?? null });
+});
+
+/**
+ * "Adjust this": a correction is the strongest evidence and replaces earlier
+ * learning for that dimension. value is 0–10 in display units.
+ */
+const correctionSchema = z.discriminatedUnion('target', [
+  z.object({ target: z.literal('flavor'), dim: z.enum(FLAVOR_DIMS as unknown as [string, ...string[]]), value: z.number().min(0).max(10) }),
+  z.object({ target: z.literal('texture'), dim: z.enum(TEXTURES as unknown as [string, ...string[]]), value: z.number().min(0).max(10) }),
+  z.object({ target: z.literal('behaviour'), dim: z.enum(BEHAVIOUR_AXES as unknown as [string, ...string[]]), value: z.number().min(0).max(100) }),
+  z.object({ target: z.literal('cuisine'), dim: z.string().min(2).max(40), value: z.number().min(0).max(10) }),
+]);
+
+router.post('/correct', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const parsed = z.object({ corrections: z.array(correctionSchema).min(1).max(20) }).safeParse(req.body);
+  if (!parsed.success) return void res.status(400).json({ error: 'Invalid correction' });
+  const before = await loadProfile(userId);
+  if (!before) return void res.status(404).json({ error: 'No taste profile yet' });
+  const stamp = Date.now();
+  const ids = await addEvidence(
+    userId,
+    parsed.data.corrections.map((c, i) => {
+      const dim = c.target === 'cuisine' ? normaliseCuisine(c.dim) ?? c.dim : c.dim;
+      return {
+        kind: 'correction' as const,
+        source: 'correction',
+        sourceId: `c${stamp}-${i}`,
+        dimension: `${c.target}.${dim}`,
+        delta: c.target === 'behaviour' ? c.value : c.value * 10,
+        weight: EVIDENCE_WEIGHT.correction,
+        note: 'set by you',
+      };
+    })
+  );
+  const after = await persistProfile(userId, 'correction', ids);
+  track(userId, 'feedback_corrected', { count: ids.length });
+  res.json({ profile: await profileView(userId, after!), changes: diffProfiles(before, after!, 'correction', null) });
+});
+
+router.post('/confirm', async (req: AuthRequest, res: Response) => {
+  track(req.userId!, 'feedback_given', { kind: 'profile_confirmed' });
+  res.json({ ok: true });
+});
+
+// ─── learning ledger ───────────────────────────────────────────────────────
+
+router.get('/learned', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const rows = await prisma.tasteEvidence.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 60 });
+  res.json({
+    items: rows.map((r) => ({ ...describeEvidence(r), revoked: !!r.revokedAt, kind: r.kind })),
+  });
+});
+
+/** Undo a single learned change. Recomputing from the remaining evidence restores the previous state. */
+router.post('/evidence/:id/revoke', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const row = await prisma.tasteEvidence.findFirst({ where: { id: req.params.id, userId } });
+  if (!row) return void res.status(404).json({ error: 'Not found' });
+  const before = await loadProfile(userId);
+  await prisma.tasteEvidence.update({ where: { id: row.id }, data: { revokedAt: new Date() } });
+  const after = await persistProfile(userId, 'revoked', [row.id]);
+  res.json({ profile: await profileView(userId, after!), changes: diffProfiles(before, after!, 'revoke', row.id) });
+});
+
+router.post('/evidence/:id/restore', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const row = await prisma.tasteEvidence.findFirst({ where: { id: req.params.id, userId } });
+  if (!row) return void res.status(404).json({ error: 'Not found' });
+  await prisma.tasteEvidence.update({ where: { id: row.id }, data: { revokedAt: null } });
+  const after = await persistProfile(userId, 'restored', [row.id]);
+  res.json({ profile: await profileView(userId, after!) });
+});
+
+/** Taste Evolution: stored snapshots only — nothing is invented. */
+router.get('/evolution', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const snaps = await prisma.genomeSnapshot.findMany({ where: { userId, type: 'taste' }, orderBy: { createdAt: 'asc' }, take: 200 });
+  const evidenceCount = (await loadEvidence(userId)).length;
+  res.json({
+    snapshots: snaps.map((s) => ({ id: s.id, createdAt: s.createdAt, ...(s.data as object) })),
+    evidenceCount,
+    enoughHistory: snaps.length >= 2,
+  });
+});
+
+export default router;

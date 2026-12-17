@@ -1,71 +1,53 @@
+/**
+ * Allergies and strict dietary needs are hard boundaries; dislikes are avoided
+ * where possible. Changing them also updates the stored onboarding answers so
+ * the taste engine and every filter read the same values.
+ */
 import { Router, Response } from 'express';
 import { z } from 'zod';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
+import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { persistProfile } from '../services/taste/store';
 
 const router = Router();
+router.use(authMiddleware);
 
-const dietaryProfileSchema = z.object({
-  restrictions: z.array(z.string()),
-  dislikes: z.array(z.string()),
+const schema = z.object({
+  allergies: z.array(z.string().max(40)).max(30).default([]),
+  restrictions: z.array(z.string().max(40)).max(20).default([]),
+  dislikes: z.array(z.string().max(60)).max(40).default([]),
+  noneConfirmed: z.boolean().default(false),
 });
 
-// GET /api/dietary/profile
-router.get('/profile', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
-  const userId = req.userId!;
-  try {
-    const profile = await prisma.dietaryProfile.findUnique({ where: { userId } });
-    res.json({ profile: profile ?? { restrictions: [], dislikes: [] } });
-  } catch (err) {
-    console.error('Dietary profile get error:', err);
-    res.status(500).json({ error: 'Failed to fetch dietary profile' });
-  }
+router.get('/profile', async (req: AuthRequest, res: Response) => {
+  const profile = await prisma.dietaryProfile.findUnique({ where: { userId: req.userId! } });
+  res.json({ profile: profile ?? { allergies: [], restrictions: [], dislikes: [], noneConfirmed: false } });
 });
 
-// PUT /api/dietary/profile
-router.put('/profile', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+const save = async (req: AuthRequest, res: Response) => {
   const userId = req.userId!;
-  const parsed = dietaryProfileSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.flatten() });
-    return;
-  }
-  const { restrictions, dislikes } = parsed.data;
-  try {
-    const profile = await prisma.dietaryProfile.upsert({
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return void res.status(400).json({ error: 'Invalid dietary profile' });
+  const d = { ...parsed.data, dislikes: parsed.data.dislikes.map((x) => x.trim().toLowerCase()).filter(Boolean) };
+  const noneConfirmed = d.allergies.length === 0 && d.restrictions.length === 0 && d.noneConfirmed;
+  const profile = await prisma.dietaryProfile.upsert({
+    where: { userId },
+    create: { userId, allergies: d.allergies, restrictions: d.restrictions, dislikes: d.dislikes, noneConfirmed },
+    update: { allergies: d.allergies, restrictions: d.restrictions, dislikes: d.dislikes, noneConfirmed },
+  });
+  const answers = await prisma.tasteAnswers.findUnique({ where: { userId } });
+  if (answers) {
+    const a = answers.answers as Record<string, unknown>;
+    await prisma.tasteAnswers.update({
       where: { userId },
-      create: { userId, restrictions, dislikes },
-      update: { restrictions, dislikes },
+      data: { answers: { ...a, allergies: d.allergies, allergiesNone: d.allergies.length === 0 && noneConfirmed, dietary: d.restrictions, dietaryNone: d.restrictions.length === 0 && noneConfirmed, dislikes: d.dislikes } as Prisma.InputJsonValue },
     });
-    res.json({ profile });
-  } catch (err) {
-    console.error('Dietary profile put error:', err);
-    res.status(500).json({ error: 'Failed to update dietary profile' });
+    await persistProfile(userId, 'dietary_changed');
   }
-});
-
-router.post('/profile', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
-  const userId = req.userId!;
-  const parsed = dietaryProfileSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.flatten() });
-    return;
-  }
-
-  const { restrictions, dislikes } = parsed.data;
-
-  try {
-    const profile = await prisma.dietaryProfile.upsert({
-      where: { userId },
-      create: { userId, restrictions, dislikes },
-      update: { restrictions, dislikes },
-    });
-
-    res.json({ profile });
-  } catch (err) {
-    console.error('Dietary profile save error:', err);
-    res.status(500).json({ error: 'Failed to save dietary profile' });
-  }
-});
+  res.json({ profile });
+};
+router.put('/profile', save);
+router.post('/profile', save);
 
 export default router;
