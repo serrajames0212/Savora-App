@@ -33,3 +33,50 @@ Original branch is untouched. Workspace: `savora/` (npm workspaces: `@paliato/we
 
 ## Assumptions log
 - No paid keys are available in this environment. Everything must run without them; live checks are marked blocked.
+
+---
+
+## Final status — 2026-12-17
+
+All five stages are built and pushed on this branch. Nothing was merged; no PR, production migration, live charge or public deploy was made. Base44 was not touched.
+
+### Test evidence (latest runs)
+| Check | Result |
+| --- | --- |
+| API unit tests (`npm test --workspace=apps/api`) | 34/34 pass |
+| API journey (`npm run journey --workspace=apps/api`) | 58/58 pass |
+| Extra acceptance (`npx tsx scripts/acceptance-extra.ts`) | 20/20 pass (T1–T8 + hard-exclusion trust checks) |
+| Browser journey (`apps/web/e2e/journey.ts`) | 15/15 at 360, 390, 768, 1440 (Diner A) and 390 (Diner B) |
+| Type-check web / api, `vite build` | Pass |
+| Places provider off (`PALIATO_DEMO_PLACES=0`) | 503 "Paliato will not invent restaurants" |
+
+### Acceptance scores (self-scored, fixtures get no live credit)
+T1 2 · T2 2 · T3 1 · T4 1 · T5 2 · T6 2 · T7 2 · T8 1 · T9 1 · T10 1 = **15/20**.
+Trust: real places **Pending** (no Places key here, demo fixtures are labelled "Demo ·"); dietary **Pass** after fixing a found failure (a vegetarian profile got a steak recipe; boundary terms expanded, regression test added); private accounts **Pass**.
+Full evidence is in `Paliato-Claude-vs-Base44.xlsx` (Base44 column left blank; not tested).
+
+### Learning example (Diner A)
+Logged a cooked meal, reaction "loved", note "I loved the char but the sauce was too sweet."
+- Smoke & char 4.3 → 5.0; Sweetness 1.8 → 1.1; identity unchanged (The Market Cook, needs 3 agreeing meals).
+- The reaction nudged Acidity 8.7 → 9.0 and Clean & mineral 9.0 → 9.3; Japanese moved up.
+- Each change is listed under Profile → What Paliato learned, with Undo. Monaco top 5 unchanged (one meal is deliberately weak evidence).
+
+### What uses samples vs needs a key
+- Places: demo fixture without `GOOGLE_PLACES_API_KEY` (clearly labelled). Live Google Places path is written but **unverified**.
+- Recipes: 29-recipe Paliato kitchen library without `ANTHROPIC_API_KEY`; model path (`claude-opus-5-5`) written but **untested live**.
+- Reserve: dev plan switch (`PALIATO_DEV_TOOLS=1`, non-production only). Stripe checkout/webhook written but **untested live**; live keys refused outside production.
+
+### Not finished
+- No UI to edit shopping-list quantities (API supports it).
+- Restricted diets hit honest "nothing fits" failures often because the library is small.
+- Community is deferred; Evolution page shows changes only once evidence exists.
+- Halal relies on the user sourcing halal meat (stated on recipes).
+
+### Top 3 risks
+1. **Real places unverified.** Discover has only run on fixtures; the live provider, city boundary and paging need a Places key and a real check.
+2. **Dietary safety by term lists.** Testing found a real hole (steak for a vegetarian). It is fixed and tested, but term coverage needs a review before real users with allergies.
+3. **Learning may feel invisible.** One meal barely moves venue rankings, so a beta user may not see a change; the model path and Stripe are also untested live.
+
+### Changed files
+162 files vs `9485257`: 52 added, 81 deleted (old genome/insights/mood/fridge routes and old web components), 28 modified. See `git diff --stat 9485257..HEAD`.
+Startup, phone walkthrough and migration notes: `docs/SETUP.md`. Engine design: `docs/TASTE_ENGINE.md`.
