@@ -44,18 +44,23 @@ export const MAY_CONTAIN: Record<string, string[]> = {
   'salad dressing': ['mustard', 'egg'],
   'vinaigrette': ['mustard'],
   'sausage': ['gluten'],
+  // Many miso and corn-tortilla products contain wheat or barley unless certified gluten-free.
+  'miso': ['gluten'],
+  'kimchi': ['fish', 'shellfish'],
+  'corn tortilla': ['gluten'],
 };
 
-const ANIMAL = ['meat', 'chicken', 'beef', 'pork', 'lamb', 'veal', 'turkey', 'duck', 'goose', 'venison', 'rabbit', 'bacon', 'pancetta', 'prosciutto', 'ham', 'chorizo', 'salami', 'sausage', 'nduja', 'lard', 'tallow', 'suet', 'gelatin', 'gelatine', 'bone marrow', 'chicken stock', 'beef stock'];
+const ANIMAL = ['meat', 'chicken', 'beef', 'pork', 'lamb', 'veal', 'turkey', 'duck', 'goose', 'venison', 'rabbit', 'bacon', 'pancetta', 'prosciutto', 'ham', 'chorizo', 'salami', 'sausage', 'nduja', 'lard', 'tallow', 'suet', 'gelatin', 'gelatine', 'bone marrow', 'chicken stock', 'beef stock', 'steak', 'sirloin', 'ribeye', 'rib-eye', 'rump', 'brisket', 'short rib', 'oxtail', 'mince', 'meatball', 'kofta', 'pork belly', 'liver', 'kidney', 'offal', 'pâté', 'pate', 'foie gras', 'guanciale', 'speck', 'bresaola', 'mutton', 'goat', 'quail', 'pheasant', 'pigeon', 'bone broth', 'drippings', 'dripping', 'schmaltz'];
 
 export const DIETARY_TERMS: Record<string, string[]> = {
-  vegetarian: [...ANIMAL, ...ALLERGEN_TERMS.fish, ...ALLERGEN_TERMS.shellfish],
-  vegan: [...ANIMAL, ...ALLERGEN_TERMS.fish, ...ALLERGEN_TERMS.shellfish, ...ALLERGEN_TERMS.dairy, ...ALLERGEN_TERMS.egg, 'honey'],
+  // Traditional parmesan/pecorino use animal rennet; most kimchi contains fish sauce or salted shrimp.
+  vegetarian: [...ANIMAL, ...ALLERGEN_TERMS.fish, ...ALLERGEN_TERMS.shellfish, 'parmesan', 'parmigiano', 'pecorino', 'grana padano', 'gorgonzola', 'kimchi'],
+  vegan: [...ANIMAL, ...ALLERGEN_TERMS.fish, ...ALLERGEN_TERMS.shellfish, ...ALLERGEN_TERMS.dairy, ...ALLERGEN_TERMS.egg, 'honey', 'kimchi'],
   pescatarian: ANIMAL,
-  halal: ['pork', 'bacon', 'pancetta', 'prosciutto', 'ham', 'chorizo', 'salami', 'lard', 'gelatin', 'gelatine', 'wine', 'beer', 'rum', 'brandy', 'vodka', 'whisky', 'whiskey', 'sake', 'mirin', 'cognac', 'marsala', 'sherry'],
+  halal: ['pork', 'bacon', 'pancetta', 'prosciutto', 'ham', 'chorizo', 'salami', 'lard', 'gelatin', 'gelatine', 'wine', 'beer', 'rum', 'brandy', 'vodka', 'whisky', 'whiskey', 'sake', 'mirin', 'cognac', 'marsala', 'sherry', 'cider'],
   kosher: ['pork', 'bacon', 'pancetta', 'prosciutto', 'ham', 'lard', ...ALLERGEN_TERMS.shellfish],
   'no-pork': ['pork', 'bacon', 'pancetta', 'prosciutto', 'ham', 'chorizo', 'salami', 'lard', 'nduja'],
-  'no-alcohol': ['wine', 'beer', 'rum', 'brandy', 'vodka', 'whisky', 'whiskey', 'sake', 'mirin', 'cognac', 'marsala', 'sherry', 'vermouth'],
+  'no-alcohol': ['wine', 'beer', 'rum', 'brandy', 'vodka', 'whisky', 'whiskey', 'sake', 'mirin', 'cognac', 'marsala', 'sherry', 'vermouth', 'cider'],
   // legacy slugs from the original onboarding
   'gluten-free': ALLERGEN_TERMS.gluten,
   'dairy-free': ALLERGEN_TERMS.dairy,

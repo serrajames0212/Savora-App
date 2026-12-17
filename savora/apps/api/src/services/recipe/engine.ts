@@ -205,10 +205,11 @@ export async function generateRecipe(userId: string, req: GenerateRequest): Prom
     if (rejectedForPantry) suggestions.push(req.pantryMode === 'only' ? 'Allow a few extras, or add another ingredient you have.' : 'Add a few more ingredients.');
     if (req.maxMinutes) suggestions.push('Allow a little more time.');
     if (rejectedForConstraints) suggestions.push('Your dietary boundaries rule out the remaining ideas. They stay in place; try another mood or ingredient.');
+    const reason = rejectedForVariety && !rejectedForPantry && !rejectedForConstraints ? 'exhausted' : 'constraints';
     return {
       ok: false,
-      reason: rejectedForVariety && !rejectedForPantry ? 'exhausted' : 'constraints',
-      message: rejectedForVariety
+      reason,
+      message: reason === 'exhausted'
         ? 'Everything that fits right now is too close to something you have already had.'
         : 'Nothing we can stand behind fits all of these limits.',
       suggestions,

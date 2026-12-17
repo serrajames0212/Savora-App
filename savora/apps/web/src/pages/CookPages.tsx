@@ -249,6 +249,14 @@ export const RecipePage: React.FC = () => {
       <ul style={{ fontFamily: F.body, color: C.text2, fontSize: 15, lineHeight: 1.7, paddingLeft: 18 }}>
         {r.ingredients.map((i) => <li key={i.name}>{fmtIngredient(i, r.servings, s)}{i.optional ? <span style={{ color: C.muted }}> (optional)</span> : null}</li>)}
       </ul>
+      {r.pantry ? (
+        <Card style={{ margin: '8px 0' }} label="From your kitchen">
+          <Eyebrow>From your kitchen</Eyebrow>
+          {r.pantry.have.length ? <P small style={{ margin: '6px 0 0' }}>You have: {r.pantry.have.join(', ')}</P> : null}
+          {r.pantry.missingEssential.length ? <P small style={{ margin: '4px 0 0', color: C.bronze }}>To buy: {r.pantry.missingEssential.join(', ')}</P> : <P small style={{ margin: '4px 0 0' }}>Nothing to buy.</P>}
+          {r.pantry.missingOptional.length ? <P muted small style={{ margin: '4px 0 0' }}>Optional, skip if you like: {r.pantry.missingOptional.join(', ')}</P> : null}
+        </Card>
+      ) : null}
       {r.equipment?.length ? <P muted small>You will need: {r.equipment.join(', ')}.</P> : null}
 
       <H2 style={{ marginTop: 16 }}>Method</H2>
