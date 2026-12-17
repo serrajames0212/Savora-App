@@ -80,7 +80,19 @@ export function pantryFit(recipe: Pick<Recipe, 'ingredients'>, pantry: PantryIte
 /** Removes optional ingredients the person does not have (strict mode never adds). */
 export function stripUnavailableOptionals(recipe: Recipe, pantry: PantryItem[], staplesAssumed = true): Recipe {
   const keep = recipe.ingredients.filter((i) => !i.optional || !!pantryCovers(pantry, i) || (staplesAssumed && isStaple(i.name)));
-  return { ...recipe, ingredients: keep };
+  const removed = recipe.ingredients.filter((i) => !keep.includes(i));
+  if (!removed.length) return recipe;
+  const mentions = (text: string, name: string) => new RegExp(`\\b${headNoun(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(text);
+  return {
+    ...recipe,
+    ingredients: keep,
+    // Say plainly where an optional ingredient was left out, so the method never refers to something missing.
+    steps: recipe.steps.map((st) => {
+      const gone = removed.filter((i) => mentions(st.instruction, i.name));
+      return gone.length ? { ...st, instruction: `${st.instruction} (Leave out the ${gone.map((g) => g.name).join(' and ')}: optional, and not in your list.)` } : st;
+    }),
+    substitutions: recipe.substitutions.filter((x) => !removed.some((i) => mentions(x.original, i.name))),
+  };
 }
 
 // ─── scaling and units ──────────────────────────────────────────────────────
