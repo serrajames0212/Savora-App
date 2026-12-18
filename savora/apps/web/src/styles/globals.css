@@ -82,3 +82,11 @@ input[type='range'] {
   0%, 100% { opacity: 0.6; }
   50% { opacity: 1; }
 }
+
+/* Paliato beta additions */
+@keyframes pal-spin { to { transform: rotate(360deg); } }
+:focus-visible { outline: 2px solid #C9A96E; outline-offset: 2px; }
+input[type='checkbox'] { width: 20px; padding: 0; }
+.skip-link { position: absolute; left: -9999px; top: 8px; z-index: 100; background: #C9A96E; color: #16110A; padding: 10px 14px; border-radius: 8px; font-family: 'DM Sans', sans-serif; }
+.skip-link:focus { left: 8px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }

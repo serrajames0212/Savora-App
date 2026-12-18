@@ -6,3 +6,7 @@ build/
 .DS_Store
 savora/node_modules/
 .claude/
+
+# e2e screenshots
+savora/apps/web/e2e/shots/
+savora/apps/web/e2e/local/

@@ -1,44 +1,53 @@
 import { Router } from 'express';
 import authRouter from './auth';
-import genomeRouter from './genome';
+import accountRouter from './account';
+import tasteRouter from './taste';
 import dietaryRouter from './dietary';
-import insightsRouter from './insights';
 import homeRouter from './home';
 import recipeRouter from './recipe';
-import fridgeRouter from './fridge';
 import ingredientsRouter from './ingredients';
-import discoveryRouter from './discovery';
+import discoveryRouter, { placesRouter } from './discovery';
 import favoritesRouter from './favorites';
 import memoryRouter from './memory';
-import evolutionRouter from './evolution';
 import subscriptionRouter from './subscription';
-import moodRouter from './mood';
 import exportRouter from './export';
 import profileRouter from './profile';
 import shoppingRouter from './shopping';
 import communityRouter from './community';
 import mealLogRouter from './mealLog';
+import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { EVENT_NAMES, track, type EventName } from '../lib/events';
 
 const router = Router();
 
 router.use('/auth', authRouter);
-router.use('/genome', genomeRouter);
-router.use('/genome', evolutionRouter);
+router.use('/account', accountRouter);
+router.use('/taste', tasteRouter);
 router.use('/dietary', dietaryRouter);
-router.use('/insights', insightsRouter);
 router.use('/home', homeRouter);
 router.use('/recipe', recipeRouter);
-router.use('/recipe/fridge', fridgeRouter);
 router.use('/ingredients', ingredientsRouter);
 router.use('/discovery', discoveryRouter);
+router.use('/places', placesRouter);
 router.use('/favorites', favoritesRouter);
 router.use('/memory', memoryRouter);
 router.use('/subscription', subscriptionRouter);
-router.use('/mood', moodRouter);
 router.use('/export', exportRouter);
 router.use('/profile', profileRouter);
 router.use('/shopping', shoppingRouter);
 router.use('/community', communityRouter);
 router.use('/meal-log', mealLogRouter);
+
+/** Client-side product events, restricted to the whitelist and enum-only props. */
+router.post('/events', authMiddleware, (req: AuthRequest, res) => {
+  const name = String(req.body?.name ?? '') as EventName;
+  if (!(EVENT_NAMES as readonly string[]).includes(name)) return void res.status(400).json({ error: 'Unknown event' });
+  const props: Record<string, string | number | boolean | null> = {};
+  for (const [k, v] of Object.entries((req.body?.props ?? {}) as Record<string, unknown>).slice(0, 8)) {
+    if (typeof v === 'number' || typeof v === 'boolean' || v === null || (typeof v === 'string' && v.length <= 40)) props[k.slice(0, 30)] = v as string | number | boolean | null;
+  }
+  track(req.userId!, name, props);
+  res.json({ ok: true });
+});
 
 export default router;
