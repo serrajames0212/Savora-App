@@ -65,3 +65,6 @@ All variables are documented in `savora/apps/api/.env.example` (placeholders onl
 - `ANTHROPIC_MODEL` defaults to `claude-opus-5-5`; model output is only used after the same validation as the library, and cost is recorded per call.
 - `STRIPE_*`: test mode only outside production; a `sk_live_` key is ignored unless `NODE_ENV=production`. Plans appear only when a price ID is configured; there is no annual plan unless both an annual price ID and amount are set.
 - `RESERVE_MONTHLY_AMOUNT_MINOR=1499` (€14.99, labelled as a price under test), `FREE_*` limits: 3 recipe generations/day (shared with Fridge), 2 city searches/day, 10 saved items, 7-day Memory Vault.
+
+## Data credits
+- Demo city search uses the `all-the-cities` package: GeoNames data (every place with 1,000+ inhabitants), CC BY 4.0, https://www.geonames.org. Time zones and regions come from the `city-timezones` package. Restaurants shown in demo mode are fictional and labelled "Demo"; the towns are real.

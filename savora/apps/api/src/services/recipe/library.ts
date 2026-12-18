@@ -30,7 +30,7 @@ export const LIBRARY: (Recipe & { libraryId: string })[] = [
     title: 'Lemon-dressed courgette ribbons on crisp toast with a soft egg',
     description: 'Raw courgette shaved thin and dressed with lemon, piled on olive-oil toast and broken open by a jammy egg.',
     inspiration: 'Italian bruschetta and spring vegetable salads', origin: 'original',
-    moods: ['light', 'comfort'], cuisine: 'mediterranean', dietaryType: 'vegetarian',
+    moods: ['light'], cuisine: 'mediterranean', dietaryType: 'vegetarian',
     ingredients: [
       i('courgettes', 300, 'g', 'about 2 small, firm'),
       i('eggs', 2, 'whole', 'at room temperature'),

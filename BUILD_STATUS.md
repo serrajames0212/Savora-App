@@ -80,3 +80,13 @@ Logged a cooked meal, reaction "loved", note "I loved the char but the sauce was
 ### Changed files
 162 files vs `9485257`: 52 added, 81 deleted (old genome/insights/mood/fridge routes and old web components), 28 modified. See `git diff --stat 9485257..HEAD`.
 Startup, phone walkthrough and migration notes: `docs/SETUP.md`. Engine design: `docs/TASTE_ENGINE.md`.
+
+## Review fixes — 2026-12-18
+After James tried it on his phone: Discover city search returned nothing for towns outside an 83-city list (Cannes, Antibes, Saint-Tropez…) and showed no message.
+- City search now covers every town with 1,000+ inhabitants (GeoNames), understands "St" for Saint and "Barcelona, Spain", and shows "Looking up places…", "No town matches…" or a connection error instead of nothing.
+- Mood now matters more in Cook (a dish's main mood beats a secondary one; ranking 1.1.0). A light courgette toast was wrongly tagged comfort.
+- Plainer wording: no developer key names on screen, demo results no longer called "verified", no dead Directions button on demo places.
+- Taste Evolution shows the identity name and what moved (e.g. Salt 6.0 → 6.6); dates read "18 Dec, 15:19"; corrections say the value you set.
+- Recipes show ½ lime, 1 litre, 2 slices; shopping list has bigger tick boxes and the recipe name on its own line; Reserve usage line fixed for unlimited plans.
+- Food reactions in onboarding fit on one row; clickable cards work with keyboard and screen readers; Directions/Reserve/Call are proper links.
+Tests: unit 34/34, API journey 58/58, extra acceptance 20/20, browser journey 15/15 at 360/390/1440 (A) and 390 (B).

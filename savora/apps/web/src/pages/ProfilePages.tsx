@@ -153,7 +153,7 @@ export const LearnedPage: React.FC = () => {
             <Row key={i.id} wrap={false} style={{ justifyContent: 'space-between', borderBottom: `1px solid ${C.border}`, padding: '6px 0' }}>
               <div>
                 <div style={{ fontFamily: F.body, fontSize: 15, color: i.revoked ? C.muted : C.text2, textDecoration: i.revoked ? 'line-through' : 'none' }}>{i.direction === 'up' ? '↑' : i.direction === 'down' ? '↓' : '•'} {i.text}</div>
-                <div style={{ fontFamily: F.body, fontSize: 12, color: C.muted }}>{new Date(i.createdAt).toLocaleString()} · {i.kind}</div>
+                <div style={{ fontFamily: F.body, fontSize: 12, color: C.muted }}>{new Date(i.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {KIND_LABEL[i.kind] ?? i.kind}</div>
               </div>
               <Button variant="ghost" onClick={() => toggle(i.id, i.revoked)}>{i.revoked ? 'Restore' : 'Undo'}</Button>
             </Row>
@@ -163,6 +163,9 @@ export const LearnedPage: React.FC = () => {
     </Page>
   );
 };
+
+const KIND_LABEL: Record<string, string> = { correction: 'your correction', feedback: 'meal feedback', reaction: 'meal reaction', onboarding: 'onboarding' };
+const REASON_LABEL: Record<string, string> = { onboarding: 'Starting point', correction: 'Your correction', meal_feedback: 'Meal feedback', meal_reaction: 'Meal logged', meal_edit: 'Meal edited', meal_deleted: 'Meal removed', dietary_changed: 'Dietary change', revoked: 'Undone', restored: 'Restored' };
 
 export const EvolutionPage: React.FC = () => {
   const q = useQuery({ queryKey: ['evolution'], queryFn: async () => (await api.get('/taste/evolution')).data });
@@ -181,10 +184,17 @@ export const EvolutionPage: React.FC = () => {
         <Stack gap={10}>
           {[...shown].reverse().map((s: any) => (
             <Card key={s.id} as="article">
-              <Row style={{ justifyContent: 'space-between' }}><Eyebrow>{new Date(s.createdAt).toLocaleString()}</Eyebrow><Pill>{String(s.reason ?? '').replace(/_/g, ' ')}</Pill></Row>
+              <Row style={{ justifyContent: 'space-between' }}><Eyebrow>{new Date(s.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</Eyebrow><Pill>{REASON_LABEL[s.reason] ?? String(s.reason ?? '').replace(/_/g, ' ')}</Pill></Row>
               <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 10, alignItems: 'center', marginTop: 6 }}>
                 <FlavorWheel axes={Object.entries(s.flavor as Record<string, number>).map(([dim, v]) => ({ dim, label: dim, score: (s.confidence?.[dim] ?? 1) > 0 ? Math.round(v) / 10 : null, confidence: s.confidence?.[dim] ?? 1 }))} size={120} showLabels={false} />
-                <P small>Identity: {s.identity.replace(/-/g, ' ')}</P>
+                <div>
+                  <P small style={{ margin: 0 }}>{s.identityChanged ? 'New identity: ' : ''}{s.identityName ?? String(s.identity).replace(/-/g, ' ')}</P>
+                  {s.changes?.length ? (
+                    <ul style={{ margin: '6px 0 0', paddingLeft: 16, fontFamily: F.body, fontSize: 13, color: C.text2, lineHeight: 1.5 }}>
+                      {s.changes.map((c: { dim: string; label: string; from: number; to: number }) => <li key={c.dim}>{c.label} {c.from.toFixed(1)} → {c.to.toFixed(1)}</li>)}
+                    </ul>
+                  ) : <P muted small style={{ margin: '4px 0 0' }}>{s.reason === 'onboarding' ? 'Your starting point.' : 'No flavour moved by more than 0.3.'}</P>}
+                </div>
               </div>
             </Card>
           ))}
@@ -208,7 +218,7 @@ export const MemoryVaultPage: React.FC = () => {
         <Stack gap={10}>
           {d.entries.map((e: any) => (
             <Card key={e.id} as="article">
-              <Eyebrow>{new Date(e.loggedAt).toLocaleDateString()} · {e.kind === 'ordered' ? `At ${e.placeName ?? 'a restaurant'}` : 'Cooked'}</Eyebrow>
+              <Eyebrow>{new Date(e.loggedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · {e.kind === 'ordered' ? `At ${e.placeName ?? 'a restaurant'}` : 'Cooked'}</Eyebrow>
               <div style={{ fontFamily: F.display, fontSize: 20, color: C.ivory, marginTop: 4 }}>{e.name}</div>
               {e.reaction ? <P small style={{ margin: 0 }}>{({ loved: 'Loved it', liked: 'Liked it', ok: 'It was OK', disliked: 'Not for me' } as Record<string, string>)[e.reaction]}</P> : null}
               {e.feedbackText ? <P muted small style={{ margin: 0 }}>“{e.feedbackText}”</P> : null}
@@ -288,7 +298,7 @@ export const ReservePage: React.FC = () => {
             <li>Memory Vault: last {lim.memoryVaultDays} days</li>
             <li>Latest Taste Evolution change</li>
           </ul>
-          <P muted small>Today: {d.usage.recipe.used}/{d.usage.recipe.limit} recipes, {d.usage.city.used}/{d.usage.city.limit} searches, {d.usage.favourites.used}/{d.usage.favourites.limit} saved.</P>
+          <P muted small>Today: {[['recipe', 'recipes'], ['city', 'city searches'], ['favourites', 'saved']].map(([k, label]) => { const u = d.usage[k]; return `${u.used}${u.limit != null ? ` of ${u.limit}` : ''} ${label}`; }).join(', ')}.</P>
         </Card>
         <Card accent={d.plan === 'reserve'}>
           <H2>Reserve</H2>

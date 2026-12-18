@@ -99,7 +99,7 @@ async function sessionResponse(userId: string, sessionId: string) {
     shortfall:
       meta.validCount < MIN_GOOD_POOL
         ? {
-            message: `We found ${meta.validCount} verified restaurant${meta.validCount === 1 ? '' : 's'} open in ${city.name}${meta.params.openAtTime ? ` at ${meta.params.time}` : ''}. We only show places inside ${city.name}.`,
+            message: `We found ${meta.validCount} ${city.isDemo ? 'demo' : 'verified'} restaurant${meta.validCount === 1 ? '' : 's'} open in ${city.name}${meta.params.openAtTime ? ` at ${meta.params.time}` : ''}. We only show places inside ${city.name}.`,
             neighbours: meta.neighbours.filter((n) => !meta.params.includeNeighbours.includes(n.id)),
           }
         : null,
@@ -112,6 +112,8 @@ router.post('/search', async (req: AuthRequest, res: Response) => {
   if (!parsed.success) return void res.status(400).json({ error: 'Please check the search details.' });
   const p = placesProvider();
   if (!p) return unavailable(res);
+  const { loadProfile } = await import('../services/taste/store');
+  if (!(await loadProfile(userId))) return void res.status(409).json({ error: 'Finish your Taste Genome first, so we can rank places for you.', needsOnboarding: true });
 
   const allowance = await checkAllowance(userId, 'city');
   if (!allowance.allowed) {
@@ -153,7 +155,7 @@ router.post('/search', async (req: AuthRequest, res: Response) => {
         params: { params, excluded, neighbours, validCount: results.length, cards } as unknown as Prisma.InputJsonValue,
         placeIds: results.map((r) => r.place.id),
         seenIds: first,
-        providerNote: p.isDemo ? 'Demo data: these are fictional venues for testing. Set GOOGLE_PLACES_API_KEY for real restaurants.' : p.attribution,
+        providerNote: p.isDemo ? 'These restaurants are made up for testing the app, and are labelled “Demo”. Real restaurants appear once a live places service is connected.' : p.attribution,
       },
     });
     if (results.length > 0) await consumeAllowance(userId, 'city');

@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api, { newKey, problem, track } from '../lib/api';
 import { BackLink, Button, C, Card, Chip, Divider, Eyebrow, F, Field, FitBadge, H1, H2, inputStyle, Loading, Notice, P, Page, Pill, Row, Sheet, Stack, LinkButton } from '../ui/kit';
-import { MOODS, fmtIngredient, scaleQty, type RecipeView } from './cookShared';
+import { MOODS, fmtIngredient, scaleQty, fmtAmount, type RecipeView } from './cookShared';
 import { LogMealSheet } from './LogMeal';
 
 interface GenError { message: string; code: string | null; suggestions?: string[] }
@@ -278,7 +278,7 @@ export const RecipePage: React.FC = () => {
           {r.ingredients.map((i) => (
             <label key={i.name} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, fontFamily: F.body, color: C.text2 }}>
               <input type="checkbox" checked={!!selected[i.name]} onChange={(e) => setSelected({ ...selected, [i.name]: e.target.checked })} style={{ width: 20, height: 20, accentColor: C.bronze }} />
-              {i.name}{scaleQty(i.quantity, r.servings, s) !== null ? ` · ${scaleQty(i.quantity, r.servings, s)} ${i.unit !== 'whole' ? i.unit : ''}` : ''}
+              {i.name}{scaleQty(i.quantity, r.servings, s) !== null ? ` · ${fmtAmount(scaleQty(i.quantity, r.servings, s)!, i.unit)}` : ''}
             </label>
           ))}
         </Stack>

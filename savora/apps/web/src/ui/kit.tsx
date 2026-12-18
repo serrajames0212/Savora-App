@@ -54,6 +54,7 @@ export const Card: React.FC<{ children: React.ReactNode; accent?: boolean; style
     <Tag
       aria-label={label}
       onClick={onClick}
+      {...(onClick ? { role: 'link', tabIndex: 0, onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } } } : {})}
       style={{
         background: C.elevated,
         border: `1px solid ${accent ? C.bronzeBorder : C.border}`,
@@ -232,15 +233,24 @@ export const Pill: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 /** A link that looks like a button (no nested interactive elements). */
-export const LinkButton: React.FC<{ to: string; variant?: BtnVariant; full?: boolean; children: React.ReactNode }> = ({ to, variant = 'primary', full, children }) => {
+export const LinkButton: React.FC<{ to?: string; href?: string; onClick?: () => void; variant?: BtnVariant; full?: boolean; children: React.ReactNode }> = ({ to, href, onClick, variant = 'primary', full, children }) => {
   const v: Record<BtnVariant, React.CSSProperties> = {
     primary: { background: C.bronze, color: '#16110A', border: `1px solid ${C.bronze}` },
     secondary: { background: 'transparent', color: C.ivory, border: `1px solid ${C.borderStrong}` },
     ghost: { background: 'transparent', color: C.bronze, border: '1px solid transparent' },
     danger: { background: 'transparent', color: C.danger, border: `1px solid ${C.danger}` },
   };
+  const style: React.CSSProperties = { minHeight: 44, padding: '10px 18px', borderRadius: 12, fontFamily: F.body, fontSize: 15, fontWeight: 500, textDecoration: 'none', display: full ? 'flex' : 'inline-flex', width: full ? '100%' : undefined, boxSizing: 'border-box', alignItems: 'center', justifyContent: 'center', ...v[variant] };
+  if (href) {
+    const external = /^https?:/.test(href);
+    return (
+      <a href={href} onClick={onClick} style={style} {...(external ? { target: '_blank', rel: 'noreferrer' } : {})}>
+        {children}
+      </a>
+    );
+  }
   return (
-    <Link to={to} style={{ minHeight: 44, padding: '10px 18px', borderRadius: 12, fontFamily: F.body, fontSize: 15, fontWeight: 500, textDecoration: 'none', display: full ? 'flex' : 'inline-flex', width: full ? '100%' : undefined, boxSizing: 'border-box', alignItems: 'center', justifyContent: 'center', ...v[variant] }}>
+    <Link to={to ?? '/'} onClick={onClick} style={style}>
       {children}
     </Link>
   );

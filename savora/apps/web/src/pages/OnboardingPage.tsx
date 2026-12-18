@@ -180,11 +180,23 @@ const OnboardingPage: React.FC = () => {
                 {f.label}
                 {f.hint ? <span style={{ color: C.muted, fontSize: 13 }}> · {f.hint}</span> : null}
               </legend>
-              <Row role="radiogroup" gap={6}>
-                {REACTIONS.map((r) => (
-                  <Chip key={r.v} role="radio" selected={answers.foods[f.id] === r.v} onClick={() => set({ foods: { ...answers.foods, [f.id]: r.v } })}>{r.l}</Chip>
-                ))}
-              </Row>
+              <div role="radiogroup" aria-label={f.label} style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
+                {REACTIONS.map((r) => {
+                  const on = answers.foods[f.id] === r.v;
+                  return (
+                    <button
+                      key={r.v}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => set({ foods: { ...answers.foods, [f.id]: r.v } })}
+                      style={{ minHeight: 44, padding: '6px 2px', borderRadius: 999, fontFamily: F.body, fontSize: 13, lineHeight: 1.1, cursor: 'pointer', color: on ? C.ivory : C.text2, background: on ? 'rgba(201,169,110,0.16)' : 'transparent', border: `1px solid ${on ? C.bronze : C.borderStrong}` }}
+                    >
+                      {r.l}
+                    </button>
+                  );
+                })}
+              </div>
             </fieldset>
           ))}
         </Stack>

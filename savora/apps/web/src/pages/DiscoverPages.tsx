@@ -71,13 +71,35 @@ export const DiscoverPage: React.FC = () => {
   const [error, setError] = useState<{ message: string; code: string | null } | null>(null);
   const session = useRef(Math.random().toString(36).slice(2));
 
+  const [lookup, setLookup] = useState<'idle' | 'loading' | 'none' | 'error'>('idle');
   useEffect(() => {
     if (city && q === `${city.name}, ${city.secondary}`) return;
-    if (q.trim().length < 2) return setSuggestions([]);
+    if (q.trim().length < 2) {
+      setSuggestions([]);
+      setLookup('idle');
+      return;
+    }
+    setLookup('loading');
+    let live = true;
     const t = window.setTimeout(() => {
-      api.get('/discovery/cities', { params: { q, session: session.current } }).then((r) => setSuggestions(r.data.suggestions ?? [])).catch(() => setSuggestions([]));
+      api
+        .get('/discovery/cities', { params: { q: q.trim(), session: session.current } })
+        .then((r) => {
+          if (!live) return;
+          const list: Suggestion[] = r.data.suggestions ?? [];
+          setSuggestions(list);
+          setLookup(list.length ? 'idle' : 'none');
+        })
+        .catch(() => {
+          if (!live) return;
+          setSuggestions([]);
+          setLookup('error');
+        });
     }, 220);
-    return () => window.clearTimeout(t);
+    return () => {
+      live = false;
+      window.clearTimeout(t);
+    };
   }, [q, city]);
 
   const search = async () => {
@@ -100,7 +122,7 @@ export const DiscoverPage: React.FC = () => {
       <Eyebrow>Eat out</Eyebrow>
       <H1>Where should we eat?</H1>
       {provider.data && !provider.data.available && <Notice tone="warn" title="Restaurant search is unavailable">No places provider is configured. Paliato does not invent restaurants.</Notice>}
-      {provider.data?.isDemo && <div style={{ marginBottom: 10 }}><Notice tone="warn" title="Demo venues">This environment has no live places key, so venues are fictional and labelled “Demo”. The ranking, filters and city boundaries are the real ones.</Notice></div>}
+      {provider.data?.isDemo && <div style={{ marginBottom: 10 }}><Notice tone="warn" title="Demo venues">Restaurants here are made up for testing and labelled “Demo”. Towns, ranking, filters and city boundaries are real.</Notice></div>}
       <Stack gap={14} style={{ marginTop: 8 }}>
         <Field label="City or town" htmlFor="city">
           <input
@@ -116,6 +138,9 @@ export const DiscoverPage: React.FC = () => {
             style={inputStyle}
           />
         </Field>
+        {!city && lookup === 'loading' && suggestions.length === 0 && <P muted small style={{ margin: '-6px 0 0' }}>Looking up places…</P>}
+        {!city && lookup === 'none' && <P muted small style={{ margin: '-6px 0 0' }}>No town or city matches “{q.trim()}”. Check the spelling, or try the nearest larger town.</P>}
+        {!city && lookup === 'error' && <Notice tone="error">City search is not responding. Check your connection and try again.</Notice>}
         {suggestions.length > 0 && !city && (
           <ul id="city-list" role="listbox" style={{ listStyle: 'none', margin: '-8px 0 0', padding: 4, background: C.surface, border: `1px solid ${C.borderStrong}`, borderRadius: 12 }}>
             {suggestions.map((s) => (
@@ -150,7 +175,7 @@ export const DiscoverPage: React.FC = () => {
           <Eyebrow>Recent searches</Eyebrow>
           <Stack gap={4} style={{ marginTop: 6 }}>
             {recent.data.sessions.map((s: { id: string; city: string; count: number; createdAt: string }) => (
-              <Link key={s.id} to={`/discover/s/${s.id}`} style={{ color: C.text2, fontFamily: F.body, fontSize: 14, minHeight: 32 }}>{s.city} · {s.count} places · {new Date(s.createdAt).toLocaleDateString()}</Link>
+              <Link key={s.id} to={`/discover/s/${s.id}`} style={{ color: C.text2, fontFamily: F.body, fontSize: 14, minHeight: 32 }}>{s.city} · {s.count} places · {new Date(s.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</Link>
             ))}
           </Stack>
         </>
@@ -224,7 +249,7 @@ export const DiscoverResultsPage: React.FC = () => {
         <Button variant="secondary" loading={busy} disabled={s.remaining === 0} onClick={different}>{s.remaining === 0 ? 'No more places' : 'Show me different restaurants'}</Button>
       </Row>
       <P muted small style={{ marginTop: 12 }}>
-        {s.validCount} verified place{s.validCount === 1 ? '' : 's'}. Left out: {ex.closedPermanently} permanently closed, {ex.closedTemporarily} temporarily closed, {ex.closedAtTime} closed at {s.params.time}, {ex.outside} outside {s.city.name}.
+        {s.validCount} {s.provider?.isDemo ? 'demo' : 'verified'} place{s.validCount === 1 ? '' : 's'}. Left out: {ex.closedPermanently} permanently closed, {ex.closedTemporarily} temporarily closed, {ex.closedAtTime} closed at {s.params.time}, {ex.outside} outside {s.city.name}.
       </P>
     </Page>
   );
@@ -288,12 +313,13 @@ export const PlacePage: React.FC = () => {
       </Card>
 
       <Row style={{ marginTop: 14 }}>
-        {p.directionsUrl ? <a href={p.directionsUrl} target="_blank" rel="noreferrer" onClick={() => { evt('directions'); track('directions_requested'); }}><Button>Directions</Button></a> : <Button disabled title="Demo venues have no real location">Directions</Button>}
-        {p.reservationUrl ? <a href={p.reservationUrl} target="_blank" rel="noreferrer" onClick={() => evt('reservation')}><Button variant="secondary">Reserve a table</Button></a> : null}
-        {p.phone ? <a href={`tel:${p.phone}`}><Button variant="secondary">Call</Button></a> : null}
+        {p.directionsUrl ? <LinkButton href={p.directionsUrl} onClick={() => { evt('directions'); track('directions_requested'); }}>Directions</LinkButton> : null}
+        {p.reservationUrl ? <LinkButton href={p.reservationUrl} variant="secondary" onClick={() => evt('reservation')}>Reserve a table</LinkButton> : null}
+        {p.phone ? <LinkButton href={`tel:${p.phone}`} variant="secondary">Call</LinkButton> : null}
         <Button variant="secondary" onClick={toggleSave}>{p.saved ? 'Saved ✓' : 'Save'}</Button>
         <Button variant="secondary" onClick={() => { evt('visited'); setLogOpen(true); }}>I ate here</Button>
       </Row>
+      {!p.directionsUrl && p.isDemo ? <P muted small style={{ marginTop: 8 }}>Directions appear for real places. This one is a demo.</P> : null}
       {msg && <div style={{ marginTop: 10 }}><Notice tone={msg.tone}>{msg.text}</Notice></div>}
 
       {g.dietaryNote && <div style={{ marginTop: 14 }}><Notice tone="warn" title="Your boundaries">{g.dietaryNote}</Notice></div>}
@@ -333,7 +359,7 @@ export const PlacePage: React.FC = () => {
         </section>
       )}
       {p.hours?.length ? (<><Divider /><Eyebrow>Hours ({p.timeZone})</Eyebrow>{p.hours.map((h: string) => <P key={h} small style={{ margin: 0 }}>{h}</P>)}</>) : null}
-      <P muted small style={{ marginTop: 12 }}>{p.attribution} · Checked {new Date(p.fetchedAt).toLocaleDateString()}</P>
+      <P muted small style={{ marginTop: 12 }}>{p.attribution} · Checked {new Date(p.fetchedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</P>
       <LogMealSheet open={logOpen} onClose={() => setLogOpen(false)} target={{ kind: 'ordered', placeId: p.id, name: p.name }} />
     </Page>
   );

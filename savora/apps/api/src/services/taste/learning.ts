@@ -113,7 +113,7 @@ export function describeEvidence(e: { id: string; kind: string; source: string; 
   const label = dimLabel(e.dimension);
   const direction: LearnedChange['direction'] = e.dimension.startsWith('context.') ? 'context' : e.delta > 0 ? 'up' : e.delta < 0 ? 'down' : 'none';
   let text: string;
-  if (e.kind === 'correction') text = `You set ${label} yourself`;
+  if (e.kind === 'correction') text = e.dimension.startsWith('behaviour.') ? `You set ${label} yourself` : `You set ${label} to ${(e.delta / 10).toFixed(1)}`;
   else if (direction === 'context') text = `Price noted for that visit (not a taste change)`;
   else text = `${label} ${direction === 'up' ? 'up' : 'down'}${e.note ? ` because you ${e.note.startsWith('“') ? `said ${e.note}` : e.note}` : ''}`;
   return { id: e.id, dimension: e.dimension, label, direction, text, source: e.source, sourceId: e.sourceId, createdAt: e.createdAt.toISOString() };

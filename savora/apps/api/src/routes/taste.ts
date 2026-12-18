@@ -11,7 +11,8 @@ import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { track } from '../lib/events';
 import { addEvidence, loadEvidence, loadProfile, persistProfile, profileView } from '../services/taste/store';
 import { describeEvidence, diffProfiles } from '../services/taste/learning';
-import { BEHAVIOUR_AXES, FLAVOR_DIMS, TEXTURES, normaliseCuisine } from '../services/taste/dimensions';
+import { BEHAVIOUR_AXES, FLAVOR_DIMS, FLAVOR_LABEL, TEXTURES, normaliseCuisine } from '../services/taste/dimensions';
+import { identityBySlug } from '../services/taste/identity';
 import { EVIDENCE_WEIGHT } from '../services/taste/profile';
 
 const router = Router();
@@ -196,7 +197,19 @@ router.get('/evolution', async (req: AuthRequest, res: Response) => {
   const snaps = await prisma.genomeSnapshot.findMany({ where: { userId, type: 'taste' }, orderBy: { createdAt: 'asc' }, take: 200 });
   const evidenceCount = (await loadEvidence(userId)).length;
   res.json({
-    snapshots: snaps.map((s) => ({ id: s.id, createdAt: s.createdAt, ...(s.data as object) })),
+    snapshots: snaps.map((s, i) => {
+      const data = s.data as { flavor?: Record<string, number>; identity?: string };
+      const prev = i > 0 ? (snaps[i - 1].data as { flavor?: Record<string, number>; identity?: string }) : null;
+      // What moved since the previous stored state (display scale 0–10, ≥0.3 points).
+      const changes = prev?.flavor && data.flavor
+        ? Object.keys(data.flavor)
+            .map((dim) => ({ dim, label: FLAVOR_LABEL[dim as keyof typeof FLAVOR_LABEL] ?? dim, from: Math.round((prev.flavor![dim] ?? 0)) / 10, to: Math.round(data.flavor![dim]) / 10 }))
+            .filter((c) => Math.abs(c.to - c.from) >= 0.3)
+            .sort((a, b) => Math.abs(b.to - b.from) - Math.abs(a.to - a.from))
+            .slice(0, 4)
+        : [];
+      return { id: s.id, createdAt: s.createdAt, ...data, identityName: identityBySlug(data.identity)?.title ?? null, identityChanged: !!prev && prev.identity !== data.identity, changes };
+    }),
     evidenceCount,
     enoughHistory: snaps.length >= 2,
   });

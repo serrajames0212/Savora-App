@@ -34,7 +34,7 @@ export const SavedPage: React.FC = () => {
               <Card key={f.id} as="article" label={f.place.name} onClick={() => nav(`/place/${f.itemId}`)}>
                 <Row><Eyebrow>Place</Eyebrow>{f.place.isDemo && <DemoBadge />}{f.place.closedPermanently && <Pill>Permanently closed</Pill>}</Row>
                 <div style={{ fontFamily: F.display, fontSize: 21, color: C.ivory, marginTop: 4 }}>{f.place.name}</div>
-                <P muted small style={{ margin: 0 }}>{[f.place.cuisine, f.place.city].filter(Boolean).join(' · ')}</P>
+                <P muted small style={{ margin: 0 }}>{[f.place.cuisine ? f.place.cuisine.charAt(0).toUpperCase() + f.place.cuisine.slice(1) : null, f.place.city].filter(Boolean).join(' · ')}</P>
               </Card>
             )
           )}
@@ -69,8 +69,11 @@ export const ShoppingListPage: React.FC = () => {
               {a.items.map((i) => (
                 <Row key={i.id} wrap={false} style={{ justifyContent: 'space-between', borderBottom: `1px solid ${C.border}` }}>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 48, fontFamily: F.body, color: i.checked ? C.muted : C.text2, textDecoration: i.checked ? 'line-through' : 'none', flex: 1 }}>
-                    <input type="checkbox" checked={i.checked} onChange={(e) => act(() => api.patch(`/shopping/items/${i.id}`, { checked: e.target.checked }))} style={{ width: 20, height: 20, accentColor: C.bronze }} />
-                    <span>{i.name}{i.amount && i.amount !== 'to taste' ? ` · ${i.amount}` : ''}{i.sourceTitle ? <span style={{ color: C.muted, fontSize: 12 }}> · {i.sourceTitle}</span> : null}</span>
+                    <input type="checkbox" checked={i.checked} onChange={(e) => act(() => api.patch(`/shopping/items/${i.id}`, { checked: e.target.checked }))} style={{ width: 22, height: 22, flexShrink: 0, accentColor: C.bronze }} />
+                    <span style={{ minWidth: 0 }}>
+                      {i.name}{i.amount && i.amount !== 'to taste' ? ` · ${i.amount}` : ''}
+                      {i.sourceTitle ? <span style={{ display: 'block', color: C.muted, fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>For {i.sourceTitle}</span> : null}
+                    </span>
                   </label>
                   <Button variant="ghost" aria-label={`Remove ${i.name}`} onClick={() => act(() => api.delete(`/shopping/items/${i.id}`))}>×</Button>
                 </Row>

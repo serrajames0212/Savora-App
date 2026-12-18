@@ -259,7 +259,8 @@ export function rankDish(d: DishCandidate, p: Profile, ctx: DishContext): RankRe
   const techFa = flavourAffinity(techVec, p);
   if (Object.keys(techVec).length) c.preparation = techFa.score;
 
-  if (ctx.mood && ctx.mood !== 'surprise') c.mood = d.moods.includes(ctx.mood) ? 1 : 0.25;
+  // A dish's first mood is what it is mainly for; later moods are a looser fit.
+  if (ctx.mood && ctx.mood !== 'surprise') c.mood = d.moods[0] === ctx.mood ? 1 : d.moods.includes(ctx.mood) ? 0.7 : 0.1;
   if (ctx.mood === 'surprise') c.mood = 0.6;
 
   if (ctx.maxMinutes && d.totalMinutes) c.feasibility = d.totalMinutes <= ctx.maxMinutes ? 1 : d.totalMinutes <= ctx.maxMinutes * 1.25 ? 0.45 : 0.05;

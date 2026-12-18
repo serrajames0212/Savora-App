@@ -198,7 +198,7 @@ async function main() {
   check('Home shows what was learned on return', homeAfter.includes('what paliato learned'));
   await shot(page, '15-home-return');
   await page.goto(BASE + '/saved');
-  await page.getByRole('article', { name: recipeTitle }).click();
+  await page.getByRole('link', { name: recipeTitle, exact: true }).click();
   await page.waitForURL(recipeUrl);
   const reopened = await page.getByRole('heading', { level: 1, name: recipeTitle, exact: true }).waitFor({ timeout: 10000 }).then(() => true, () => false);
   check('Saved recipe reopens by stable id after sign-in', reopened);

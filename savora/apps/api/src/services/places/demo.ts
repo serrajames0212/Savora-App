@@ -119,7 +119,7 @@ export class DemoPlacesProvider implements PlacesProvider {
   readonly attribution = 'Demo data — fictional venues for testing. Not real places.';
 
   async autocomplete(q: string): Promise<CitySuggestion[]> {
-    return searchGazetteer(q).map((c) => ({ id: c.id, provider: this.name, name: c.name, secondary: [c.region !== c.name ? c.region : null, c.country].filter(Boolean).join(', ') }));
+    return searchGazetteer(q).map((c) => ({ id: c.id, provider: this.name, name: c.name, secondary: [c.region !== c.name && c.region !== c.country ? c.region : null, c.country].filter(Boolean).join(', ') }));
   }
 
   async resolveCity(id: string): Promise<CityRef | null> {

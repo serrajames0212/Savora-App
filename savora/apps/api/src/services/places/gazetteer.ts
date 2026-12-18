@@ -20,6 +20,8 @@ export interface GazetteerCity {
   southern?: boolean;
 }
 
+import { foldPlace, searchWorld, toGazetteer, worldCityById } from './worldCities';
+
 type Row = [string, string, string, string, string, number, number, string, string[]?, number?, string[]?];
 
 const ROWS: Row[] = [
@@ -112,13 +114,20 @@ export const GAZETTEER: GazetteerCity[] = ROWS.map(([id, name, region, country, 
   id, name, region, country, countryCode, lat, lng, timeZone, alt: alt ?? [], demoSize: demoSize ?? 12, neighbours: neighbours ?? [], southern: lat < 0,
 }));
 
-/** Accent- and case-insensitive key. */
-export const fold = (s: string): string =>
-  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af ]/g, ' ').replace(/\s+/g, ' ').trim();
+/** Accent- and case-insensitive key ("St" reads as Saint). */
+export const fold = foldPlace;
 
+/**
+ * Curated cities first (they carry aliases and neighbour offers such as
+ * Monaco → Beausoleil / Cap-d'Ail), then any other real town with 1,000+
+ * inhabitants from the bundled world list. "Barcelona, Spain" narrows by country.
+ */
 export function searchGazetteer(q: string, limit = 8): GazetteerCity[] {
-  const f = fold(q);
+  const [namePart, ...rest] = q.split(',');
+  const f = fold(namePart);
+  const hint = fold(rest.join(' '));
   if (!f) return [];
+  const hintOk = (c: GazetteerCity) => !hint || fold(c.country).startsWith(hint) || fold(c.region).startsWith(hint) || c.countryCode.toLowerCase() === hint;
   const scored: { c: GazetteerCity; s: number }[] = [];
   for (const c of GAZETTEER) {
     const names = [c.name, ...(c.alt ?? [])].map(fold);
@@ -128,9 +137,19 @@ export function searchGazetteer(q: string, limit = 8): GazetteerCity[] {
       else if (n.startsWith(f)) s = Math.max(s, 2);
       else if (n.split(' ').some((w) => w.startsWith(f))) s = Math.max(s, 1);
     }
-    if (s >= 0) scored.push({ c, s });
+    if (s >= 0 && hintOk(c)) scored.push({ c, s });
   }
-  return scored.sort((a, b) => b.s - a.s || (b.c.demoSize ?? 0) - (a.c.demoSize ?? 0) || a.c.name.localeCompare(b.c.name)).slice(0, limit).map((x) => x.c);
+  const curated = scored.sort((a, b) => b.s - a.s || (b.c.demoSize ?? 0) - (a.c.demoSize ?? 0) || a.c.name.localeCompare(b.c.name)).map((x) => x.c);
+  const out = curated.slice(0, limit);
+  if (out.length >= limit || f.length < 2) return out;
+  // Skip world entries that are the same town as a curated one.
+  const near = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => Math.abs(a.lat - b.lat) < 0.35 && Math.abs(a.lng - b.lng) < 0.45;
+  for (const w of searchWorld(f, hint, limit * 3)) {
+    if (out.length >= limit) break;
+    if (GAZETTEER.some((c) => c.countryCode === w.countryCode && near(c, w) && (fold(c.name) === w.key || (c.alt ?? []).some((a) => fold(a) === w.key)))) continue;
+    out.push(toGazetteer(w));
+  }
+  return out;
 }
 
-export const gazetteerById = (id: string): GazetteerCity | undefined => GAZETTEER.find((c) => c.id === id);
+export const gazetteerById = (id: string): GazetteerCity | undefined => GAZETTEER.find((c) => c.id === id) ?? worldCityById(id);

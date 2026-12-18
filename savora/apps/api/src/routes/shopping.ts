@@ -17,7 +17,13 @@ async function listFor(userId: string) {
     prisma.shoppingList.create({ data: { userId }, include: { items: true } });
 }
 
-const fmt = (q: number | null, unit: string | null) => (q === null ? 'to taste' : `${Math.round(q * 100) / 100}${unit && unit !== 'whole' ? ` ${unit}` : ''}`);
+const COUNT_UNITS: Record<string, string> = { slice: 'slices', clove: 'cloves', sprig: 'sprigs', pinch: 'pinches' };
+const fmt = (q: number | null, unit: string | null) => {
+  if (q === null) return 'to taste';
+  const n = Math.round(q * 100) / 100;
+  if (!unit || unit === 'whole') return `${n}`;
+  return `${n} ${n > 1 && COUNT_UNITS[unit] ? COUNT_UNITS[unit] : unit}`;
+};
 
 function present(list: Awaited<ReturnType<typeof listFor>>) {
   const items = list.items.map((i) => ({

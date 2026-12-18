@@ -9,3 +9,4 @@ savora/node_modules/
 
 # e2e screenshots
 savora/apps/web/e2e/shots/
+savora/apps/web/e2e/local/

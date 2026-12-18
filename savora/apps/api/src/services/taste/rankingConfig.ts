@@ -2,7 +2,7 @@
  * All ranking weights in one place. Changing a weight changes every feature
  * that ranks (Discover, Cook, Fridge, dish guidance). Covered by tests.
  */
-export const RANKING_VERSION = 'ranking/1.0.0';
+export const RANKING_VERSION = 'ranking/1.1.0';
 
 export const VENUE_WEIGHTS = {
   cuisine: 0.26,
@@ -15,12 +15,12 @@ export const VENUE_WEIGHTS = {
 } as const;
 
 export const DISH_WEIGHTS = {
-  flavour: 0.36,
+  flavour: 0.3,
   texture: 0.12,
   preparation: 0.12,
-  mood: 0.15,
+  mood: 0.22,
   feasibility: 0.15,
-  novelty: 0.1,
+  novelty: 0.09,
 } as const;
 
 /** Estimated spend per person for provider price levels (EUR). */
