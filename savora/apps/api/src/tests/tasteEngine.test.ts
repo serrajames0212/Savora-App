@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EMPTY_ANSWERS } from '@paliato/shared-types';
-import { computeProfile, EVIDENCE_WEIGHT, FEEDBACK_POINTS, type EvidenceRow } from '../services/taste/profile';
+import { computeProfile, EVIDENCE_WEIGHT, FEEDBACK_POINTS, LEARNING, type EvidenceRow } from '../services/taste/profile';
 import { parseFeedback } from '../services/taste/feedback';
 import { rankVenue, rankDish, type VenueCandidate } from '../services/taste/ranking';
 import { DINER_A, DINER_B } from '../fixtures/diners';
@@ -84,13 +84,13 @@ test('price and "not tonight" never become taste', () => {
   assert.equal(parseFeedback('too rich')[0].direction, -1);
 });
 
-test('a logged meal changes the next ranking on identical candidates, and correcting it reverses exactly', () => {
+test('consistent meals change the next ranking on identical candidates, and undoing them reverses exactly', () => {
   const base = DINER_A;
   const before = top(base);
-  const evidence = [
-    ev({ dimension: 'flavor.smokeChar', delta: FEEDBACK_POINTS }),
-    ev({ dimension: 'flavor.sweet', delta: -FEEDBACK_POINTS }),
-  ];
+  const evidence = Array.from({ length: 6 }, (_, i) => [
+    ev({ sourceId: `meal-${i}`, dimension: 'flavor.smokeChar', delta: FEEDBACK_POINTS }),
+    ev({ sourceId: `meal-${i}`, dimension: 'flavor.sweet', delta: -FEEDBACK_POINTS }),
+  ]).flat();
   const after = top(base, evidence);
   const grillBefore = before.find((x) => x.id === 'v-grill')!.r.score;
   const grillAfter = after.find((x) => x.id === 'v-grill')!.r.score;
@@ -124,4 +124,33 @@ test('weak evidence can only be labelled promising', () => {
   const p = computeProfile({ ...EMPTY_ANSWERS }, []);
   const r = rankDish({ id: 'x', title: 'x', flavor: { acidity: 1 }, textures: [], techniques: [], moods: ['light'], totalMinutes: 20, difficulty: 'low' }, p, { mood: 'light', maxMinutes: 25 });
   assert.ok(r.fit === 'Promising' || r.fit === 'Worth a look');
+});
+
+test('one meal moves a flavour by at most 1% of the hidden 500-point scale', () => {
+  const p0 = computeProfile(DINER_A, []);
+  const huge = [ev({ sourceId: 'm1', dimension: 'flavor.salt', delta: 100, weight: 1 })];
+  const p1 = computeProfile(DINER_A, huge);
+  const moved500 = (p1.flavor.salt - p0.flavor.salt) * (LEARNING.scale / 100);
+  assert.ok(moved500 > 0 && moved500 <= LEARNING.maxMovePerMeal + 1e-9, `moved ${moved500} of 500`);
+});
+
+test('agreeing meals move further than the same number of mixed meals, and dislikes move down', () => {
+  const p0 = computeProfile(DINER_A, []);
+  const agree = Array.from({ length: 5 }, (_, i) => ev({ sourceId: `a${i}`, dimension: 'flavor.heat', delta: FEEDBACK_POINTS }));
+  const mixed = Array.from({ length: 5 }, (_, i) => ev({ sourceId: `b${i}`, dimension: 'flavor.heat', delta: i % 2 ? -FEEDBACK_POINTS : FEEDBACK_POINTS }));
+  const up = computeProfile(DINER_A, agree).flavor.heat - p0.flavor.heat;
+  const mix = computeProfile(DINER_A, mixed).flavor.heat - p0.flavor.heat;
+  assert.ok(up > 0 && up > Math.abs(mix) * 2, `agree ${up} vs mixed ${mix}`);
+  const down = computeProfile(DINER_A, agree.map((e) => ({ ...e, delta: -e.delta }))).flavor.heat - p0.flavor.heat;
+  assert.ok(down < 0);
+});
+
+test('old meals count less than recent ones', () => {
+  const now = new Date('2027-06-01T12:00:00Z');
+  const recent = [ev({ sourceId: 'r', dimension: 'flavor.acidity', delta: FEEDBACK_POINTS, createdAt: new Date('2027-05-30T12:00:00Z') })];
+  const old = [ev({ sourceId: 'o', dimension: 'flavor.acidity', delta: FEEDBACK_POINTS, createdAt: new Date('2025-05-30T12:00:00Z') })];
+  const base = computeProfile(DINER_A, [], now).flavor.acidity;
+  const r = computeProfile(DINER_A, recent, now).flavor.acidity - base;
+  const o = computeProfile(DINER_A, old, now).flavor.acidity - base;
+  assert.ok(r > o * 3, `recent ${r} vs two-year-old ${o}`);
 });

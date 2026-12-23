@@ -15,6 +15,7 @@ import profileRouter from './profile';
 import shoppingRouter from './shopping';
 import communityRouter from './community';
 import mealLogRouter from './mealLog';
+import checkinsRouter from './checkins';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { EVENT_NAMES, track, type EventName } from '../lib/events';
 
@@ -37,6 +38,7 @@ router.use('/profile', profileRouter);
 router.use('/shopping', shoppingRouter);
 router.use('/community', communityRouter);
 router.use('/meal-log', mealLogRouter);
+router.use('/checkins', checkinsRouter);
 
 /** Client-side product events, restricted to the whitelist and enum-only props. */
 router.post('/events', authMiddleware, (req: AuthRequest, res) => {

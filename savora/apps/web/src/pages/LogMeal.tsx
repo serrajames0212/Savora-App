@@ -48,7 +48,7 @@ const FollowUp: React.FC<{ logId: string; question: string; onDone: () => void }
   if (result) {
     return (
       <Stack gap={10}>
-        <Eyebrow color={C.bronze}>What Paliato learned</Eyebrow>
+        <Eyebrow color={C.bronze}>What Paliato noticed</Eyebrow>
         {result.nothingLearned ? <P>{result.nothingLearned}</P> : null}
         {result.evidence.map((e) => (
           <Row key={e.id} wrap={false} style={{ justifyContent: 'space-between' }}>
@@ -56,9 +56,7 @@ const FollowUp: React.FC<{ logId: string; question: string; onDone: () => void }
             <Button variant="ghost" onClick={() => toggle(e.id)}>{undone[e.id] ? 'Restore' : 'Undo'}</Button>
           </Row>
         ))}
-        {result.changes.filter((c) => c.dimension.startsWith('flavor.')).length > 0 && (
-          <P muted small>In your Flavour Genome: {result.changes.filter((c) => c.dimension.startsWith('flavor.')).map((c) => c.text).join('; ')}. Your next suggestions use this.</P>
-        )}
+        <P muted small>Your Flavour Genome moves slowly: one meal is a small step, and a pattern across meals shapes it more.</P>
         <Button onClick={onDone}>Done</Button>
       </Stack>
     );
@@ -77,30 +75,45 @@ const FollowUp: React.FC<{ logId: string; question: string; onDone: () => void }
   );
 };
 
-export const LogMealSheet: React.FC<{ open: boolean; onClose: () => void; target: { kind: 'cooked' | 'ordered'; recipeId?: string; placeId?: string; name: string } }> = ({ open, onClose, target }) => {
+const FOOD_TAGS: [string, string][] = [['too_salty', 'Too salty'], ['too_sweet', 'Too sweet'], ['too_spicy', 'Too spicy'], ['too_rich', 'Too rich'], ['not_spicy_enough', 'Wanted more heat'], ['loved_the_char', 'Loved the char'], ['fresh_and_bright', 'Fresh and bright']];
+const EXPERIENCE_TAGS: [string, string][] = [['great_value', 'Great value'], ['too_expensive', 'Too expensive'], ['great_service', 'Great service'], ['slow_service', 'Slow service'], ['lovely_setting', 'Lovely setting'], ['noisy', 'Noisy']];
+const OCCASIONS: [string, string][] = [['everyday', 'Everyday'], ['date', 'Date'], ['friends', 'Friends'], ['family', 'Family'], ['celebration', 'Celebration'], ['business', 'Business']];
+
+export const LogMealSheet: React.FC<{ open: boolean; onClose: () => void; target: { kind: 'cooked' | 'ordered'; recipeId?: string; placeId?: string; name: string }; checkInId?: string; onLogged?: () => void }> = ({ open, onClose, target, checkInId, onLogged }) => {
   const qc = useQueryClient();
+  const ordered = target.kind === 'ordered';
   const [reaction, setReaction] = useState<string | null>(null);
+  const [again, setAgain] = useState<boolean | null>(null);
+  const [tags, setTags] = useState<string[]>([]);
+  const [notMine, setNotMine] = useState(false);
+  const [occasion, setOccasion] = useState<string | null>(null);
   const [memory, setMemory] = useState('');
   const [dish, setDish] = useState('');
+  const [details, setDetails] = useState(false);
   const [busy, setBusy] = useState(false);
   const [logged, setLogged] = useState<{ id: string; followUp: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [key] = useState(newKey);
 
+  const reset = () => {
+    setReaction(null); setAgain(null); setTags([]); setNotMine(false); setOccasion(null); setLogged(null); setMemory(''); setDish(''); setDetails(false);
+  };
   const close = () => {
-    setReaction(null);
-    setLogged(null);
-    setMemory('');
-    setDish('');
+    reset();
     onClose();
   };
+  const toggleTag = (t: string) => setTags(tags.includes(t) ? tags.filter((x) => x !== t) : [...tags, t]);
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post('/meal-log', { kind: target.kind, recipeId: target.recipeId, placeId: target.placeId, name: dish.trim() || target.name, reaction, memory: memory || null, idempotencyKey: key });
+      const r = await api.post('/meal-log', {
+        kind: target.kind, recipeId: target.recipeId, placeId: target.placeId, name: ordered ? (dish.trim() ? `${dish.trim()} at ${target.name}` : target.name) : target.name,
+        dish: ordered ? dish.trim() || null : null, reaction, wouldHaveAgain: again, tags, chosenByMe: !notMine, occasion, memory: memory || null, checkInId: checkInId ?? null, idempotencyKey: key,
+      });
       qc.invalidateQueries({ queryKey: ['home'] });
       qc.invalidateQueries({ queryKey: ['vault'] });
+      onLogged?.();
       setLogged({ id: r.data.log.id, followUp: r.data.followUp });
     } catch (e) {
       setError(problem(e).message);
@@ -108,27 +121,59 @@ export const LogMealSheet: React.FC<{ open: boolean; onClose: () => void; target
       setBusy(false);
     }
   };
+  const legend = { fontFamily: F.body, color: C.ivory, fontSize: 15, marginBottom: 8 } as const;
   return (
-    <Sheet open={open} onClose={close} title={logged ? 'One question' : 'Log this meal'}>
+    <Sheet open={open} onClose={close} title={logged ? 'One question' : ordered ? 'How was it?' : 'Log this meal'}>
       {logged ? (
         <FollowUp logId={logged.id} question={logged.followUp} onDone={close} />
       ) : (
         <Stack gap={14}>
-          <P muted small>{target.kind === 'ordered' ? `At ${target.name}` : target.name}</P>
-          {target.kind === 'ordered' && (
-            <Field label="What did you have? (optional)" htmlFor="dish">
-              <input id="dish" value={dish} onChange={(e) => setDish(e.target.value)} style={inputStyle} maxLength={120} />
+          <P muted small>{ordered ? `At ${target.name}` : target.name}</P>
+          {ordered && (
+            <Field label="What did you have?" htmlFor="dish" hint="The dish or dishes, in your own words.">
+              <input id="dish" value={dish} onChange={(e) => setDish(e.target.value)} style={inputStyle} maxLength={120} placeholder="e.g. grilled sea bass with lemon" />
             </Field>
           )}
           <fieldset style={{ border: 'none', padding: 0, margin: 0 }}>
-            <legend style={{ fontFamily: F.body, color: C.ivory, fontSize: 15, marginBottom: 8 }}>How was it?</legend>
+            <legend style={legend}>Did you enjoy it?</legend>
             <Row role="radiogroup">{REACTIONS.map((r) => <Chip key={r.v} role="radio" selected={reaction === r.v} onClick={() => setReaction(r.v)}>{r.l}</Chip>)}</Row>
           </fieldset>
-          <Field label="A memory to keep (optional, private)" htmlFor="mem">
-            <input id="mem" value={memory} onChange={(e) => setMemory(e.target.value)} style={inputStyle} maxLength={500} />
-          </Field>
+          <fieldset style={{ border: 'none', padding: 0, margin: 0 }}>
+            <legend style={legend}>{ordered ? 'Would you order it again?' : 'Would you make it again?'}</legend>
+            <Row role="radiogroup">
+              <Chip role="radio" selected={again === true} onClick={() => setAgain(again === true ? null : true)}>Yes</Chip>
+              <Chip role="radio" selected={again === false} onClick={() => setAgain(again === false ? null : false)}>No</Chip>
+            </Row>
+          </fieldset>
+          <fieldset style={{ border: 'none', padding: 0, margin: 0 }}>
+            <legend style={legend}>Anything stand out? (optional)</legend>
+            <Row gap={6}>{FOOD_TAGS.map(([v, l]) => <Chip key={v} selected={tags.includes(v)} onClick={() => toggleTag(v)}>{l}</Chip>)}</Row>
+          </fieldset>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 44, fontFamily: F.body, color: C.text2 }}>
+            <input type="checkbox" checked={notMine} onChange={(e) => setNotMine(e.target.checked)} style={{ width: 22, height: 22, accentColor: C.bronze }} />
+            {ordered ? 'Someone else chose this place' : 'Someone else chose this dish'}
+          </label>
+          {details ? (
+            <>
+              {ordered && (
+                <fieldset style={{ border: 'none', padding: 0, margin: 0 }}>
+                  <legend style={legend}>The experience (doesn’t change your taste)</legend>
+                  <Row gap={6}>{EXPERIENCE_TAGS.map(([v, l]) => <Chip key={v} selected={tags.includes(v)} onClick={() => toggleTag(v)}>{l}</Chip>)}</Row>
+                </fieldset>
+              )}
+              <fieldset style={{ border: 'none', padding: 0, margin: 0 }}>
+                <legend style={legend}>Occasion</legend>
+                <Row gap={6}>{OCCASIONS.map(([v, l]) => <Chip key={v} role="radio" selected={occasion === v} onClick={() => setOccasion(occasion === v ? null : v)}>{l}</Chip>)}</Row>
+              </fieldset>
+              <Field label="A memory to keep (optional, private)" htmlFor="mem">
+                <input id="mem" value={memory} onChange={(e) => setMemory(e.target.value)} style={inputStyle} maxLength={500} />
+              </Field>
+            </>
+          ) : (
+            <Button variant="ghost" onClick={() => setDetails(true)}>Add more details</Button>
+          )}
           {error && <Notice tone="error">{error}</Notice>}
-          <Button full loading={busy} disabled={!reaction} onClick={submit}>Log meal</Button>
+          <Button full loading={busy} disabled={!reaction || (ordered && !dish.trim())} onClick={submit}>{ordered && !dish.trim() ? 'Tell us what you had' : 'Log meal'}</Button>
         </Stack>
       )}
     </Sheet>

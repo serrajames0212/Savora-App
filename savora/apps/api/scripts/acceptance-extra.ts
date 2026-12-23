@@ -35,14 +35,23 @@ async function main() {
   const mc = r.json.suggestions.find((s: any) => s.name === 'Monaco');
   const params = { cityId: mc.id, date: '2026-12-18', time: '20:00', partySize: 2, budgetPerPerson: 50 };
 
-  // Task 2: change chilli heat only, fixed candidate set (same city, date, time, budget)
+  // Task 2 (revised with James, 23 Dec): the genome can't be edited directly.
+  // Chilli heat now rises only through meals; aromatic spice must not move.
   const s0 = await call(a.t, 'POST', '/discovery/search', params);
   const top0 = s0.json.results.slice(0, 3).map((x: any) => x.name);
   const spice0 = score(a.profile, 'aromaticSpice');
+  const heat0 = score(a.profile, 'heat');
   r = await call(a.t, 'POST', '/taste/correct', { corrections: [{ target: 'flavor', dim: 'heat', value: 9 }] });
-  check('T2 chilli heat changed to 9.0', score(r.json.profile, 'heat') === 9);
-  check('T2 aromatic spice unchanged', score(r.json.profile, 'aromaticSpice') === spice0, { before: spice0, after: score(r.json.profile, 'aromaticSpice') });
-  check('T2 change is explained', r.json.changes.some((c: any) => c.dimension === 'flavor.heat'), r.json.changes.map((c: any) => c.text));
+  check('T2 direct edit refused', r.status === 410);
+  let prof: any = null;
+  const place = s0.json.results[0];
+  for (let i = 0; i < 4; i++) {
+    r = await call(a.t, 'POST', '/meal-log', { kind: 'ordered', placeId: place.id, name: `Dinner ${i}`, dish: 'spicy noodles', reaction: 'liked', tags: ['not_spicy_enough'], idempotencyKey: `t2-${i}` });
+    prof = (await call(a.t, 'GET', '/taste/profile')).json.profile;
+    if (i === 0) check('T2 one meal moves heat by at most 0.1 (1% of the scale)', score(prof, 'heat') - heat0 <= 0.1 + 1e-9, { before: heat0, after: score(prof, 'heat') });
+  }
+  check('T2 four agreeing meals raise chilli heat', score(prof, 'heat') > heat0, { before: heat0, after: score(prof, 'heat') });
+  check('T2 aromatic spice unchanged', score(prof, 'aromaticSpice') === spice0, { before: spice0, after: score(prof, 'aromaticSpice') });
   const s1 = await call(a.t, 'POST', '/discovery/search', params);
   const top1 = s1.json.results.slice(0, 3).map((x: any) => x.name);
   check('T2 top three before/after recorded', true, { before: top0, after: top1 });

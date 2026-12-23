@@ -15,7 +15,7 @@ export const FlavorWheel: React.FC<{ axes: Pick<FlavorAxisView, 'dim' | 'label' 
   };
   const known = axes.map((a, i) => ({ a, i })).filter(({ a }) => a.score !== null);
   const poly = axes.map((a, i) => pt(i, a.score === null ? 0 : a.score / 10)).map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-  const summary = axes.map((a) => `${a.label} ${a.score === null ? 'unknown' : a.score.toFixed(1)}`).join(', ');
+  const summary = axes.map((a) => `${a.label}: ${a.score === null ? 'still learning' : a.score >= 7.5 ? 'strong' : a.score >= 6 ? 'enjoys' : a.score >= 4 ? 'neutral' : 'low'}`).join(', ');
   return (
     <svg viewBox={showLabels ? `-36 0 ${size + 72} ${size}` : `0 0 ${size} ${size}`} width="100%" style={{ maxWidth: showLabels ? size + 72 : size, display: 'block', margin: '0 auto' }} role="img" aria-label={`Flavour Genome: ${summary}`}>
       {[0.25, 0.5, 0.75, 1].map((k) => (

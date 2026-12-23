@@ -49,8 +49,48 @@ router.get('/onboarding', async (req: AuthRequest, res: Response) => {
     prisma.onboardingProgress.findUnique({ where: { userId } }),
     prisma.user.findUnique({ where: { id: userId }, select: { onboardingComplete: true } }),
   ]);
-  res.json({ complete: user?.onboardingComplete ?? false, step: progress?.step ?? 0, answers: progress?.answers ?? null, version: ONBOARDING_VERSION });
+  res.json({ complete: user?.onboardingComplete ?? false, step: progress?.step ?? 0, answers: progress?.answers ?? null, version: ONBOARDING_VERSION, redo: await redoStatus(userId) });
 });
+
+export const REDO_WINDOW_DAYS = 7;
+async function redoStatus(userId: string): Promise<{ available: boolean; until: string | null; used: boolean }> {
+  const row = await prisma.tasteAnswers.findUnique({ where: { userId }, select: { firstCompletedAt: true, completedAt: true, redoUsedAt: true } });
+  const first = row?.firstCompletedAt ?? row?.completedAt ?? null;
+  if (!first) return { available: false, until: null, used: false };
+  const until = new Date(+first + REDO_WINDOW_DAYS * 86_400_000);
+  return { available: !row?.redoUsedAt && until > new Date(), until: until.toISOString(), used: !!row?.redoUsedAt };
+}
+
+router.get('/redo', async (req: AuthRequest, res: Response) => {
+  res.json(await redoStatus(req.userId!));
+});
+
+/** The one Taste Genome redo: allowed once, within 7 days of the first. Logged meals are kept. */
+router.post('/redo', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const st = await redoStatus(userId);
+  if (!st.available) {
+    return void res.status(409).json({ error: st.used ? 'You have already redone your Taste Genome. It now evolves from the meals you log.' : 'The redo is only available in your first 7 days.', code: 'redo_unavailable' });
+  }
+  const row = await prisma.tasteAnswers.findUnique({ where: { userId } });
+  await prisma.$transaction([
+    prisma.tasteAnswers.update({ where: { userId }, data: { redoUsedAt: new Date() } }),
+    prisma.user.update({ where: { id: userId }, data: { onboardingComplete: false } }),
+    prisma.onboardingProgress.upsert({
+      where: { userId },
+      // Keep allergies and diet; taste answers start fresh.
+      create: { userId, step: 0, answers: { ...EMPTY_ANSWERS, ...pickSafety(row?.answers) } as unknown as Prisma.InputJsonValue },
+      update: { step: 0, answers: { ...EMPTY_ANSWERS, ...pickSafety(row?.answers) } as unknown as Prisma.InputJsonValue },
+    }),
+  ]);
+  track(userId, 'genome_redo_started');
+  res.json({ ok: true });
+});
+
+function pickSafety(a: unknown): Partial<OnboardingAnswers> {
+  const x = (a ?? {}) as Partial<OnboardingAnswers>;
+  return { allergies: x.allergies ?? [], allergiesNone: x.allergiesNone ?? false, dietary: x.dietary ?? [], dietaryNone: x.dietaryNone ?? false, dislikes: x.dislikes ?? [] };
+}
 
 router.put('/onboarding', async (req: AuthRequest, res: Response) => {
   const userId = req.userId!;
@@ -78,6 +118,16 @@ router.post('/onboarding/complete', async (req: AuthRequest, res: Response) => {
   const sufficiency = onboardingIsSufficient(answers);
   if (!sufficiency.ok) return void res.status(422).json({ error: 'A few answers are still needed.', missing: sufficiency.missing });
 
+  // Once established, the Taste Genome only evolves from meals. The one
+  // exception is a single redo within 7 days (started via POST /taste/redo).
+  const [prior, userRow] = await Promise.all([
+    prisma.tasteAnswers.findUnique({ where: { userId } }),
+    prisma.user.findUnique({ where: { id: userId }, select: { onboardingComplete: true } }),
+  ]);
+  if (prior?.completedAt && userRow?.onboardingComplete) {
+    return void res.status(409).json({ error: 'Your Taste Genome is set. It now evolves from the meals you log.', code: 'genome_locked' });
+  }
+
   answers.dislikes = answers.dislikes.map((d) => d.trim().toLowerCase()).filter(Boolean);
   answers.cuisinesLoved = answers.cuisinesLoved.map((c) => normaliseCuisine(c) ?? c);
   answers.cuisinesCurious = answers.cuisinesCurious.map((c) => normaliseCuisine(c) ?? c);
@@ -87,8 +137,8 @@ router.post('/onboarding/complete', async (req: AuthRequest, res: Response) => {
   await prisma.$transaction([
     prisma.tasteAnswers.upsert({
       where: { userId },
-      create: { userId, version: ONBOARDING_VERSION, answers: answers as unknown as Prisma.InputJsonValue, completedAt: new Date() },
-      update: { version: ONBOARDING_VERSION, answers: answers as unknown as Prisma.InputJsonValue, completedAt: new Date() },
+      create: { userId, version: ONBOARDING_VERSION, answers: answers as unknown as Prisma.InputJsonValue, completedAt: new Date(), firstCompletedAt: new Date() },
+      update: { version: ONBOARDING_VERSION, answers: answers as unknown as Prisma.InputJsonValue, completedAt: new Date(), firstCompletedAt: prior?.firstCompletedAt ?? prior?.completedAt ?? new Date() },
     }),
     prisma.dietaryProfile.upsert({
       where: { userId },
@@ -119,41 +169,11 @@ router.get('/answers', async (req: AuthRequest, res: Response) => {
 });
 
 /**
- * "Adjust this": a correction is the strongest evidence and replaces earlier
- * learning for that dimension. value is 0–10 in display units.
+ * Manual edits to the Taste Genome are no longer offered: it evolves only from
+ * meals people log. Allergies and diet stay editable under /dietary.
  */
-const correctionSchema = z.discriminatedUnion('target', [
-  z.object({ target: z.literal('flavor'), dim: z.enum(FLAVOR_DIMS as unknown as [string, ...string[]]), value: z.number().min(0).max(10) }),
-  z.object({ target: z.literal('texture'), dim: z.enum(TEXTURES as unknown as [string, ...string[]]), value: z.number().min(0).max(10) }),
-  z.object({ target: z.literal('behaviour'), dim: z.enum(BEHAVIOUR_AXES as unknown as [string, ...string[]]), value: z.number().min(0).max(100) }),
-  z.object({ target: z.literal('cuisine'), dim: z.string().min(2).max(40), value: z.number().min(0).max(10) }),
-]);
-
-router.post('/correct', async (req: AuthRequest, res: Response) => {
-  const userId = req.userId!;
-  const parsed = z.object({ corrections: z.array(correctionSchema).min(1).max(20) }).safeParse(req.body);
-  if (!parsed.success) return void res.status(400).json({ error: 'Invalid correction' });
-  const before = await loadProfile(userId);
-  if (!before) return void res.status(404).json({ error: 'No taste profile yet' });
-  const stamp = Date.now();
-  const ids = await addEvidence(
-    userId,
-    parsed.data.corrections.map((c, i) => {
-      const dim = c.target === 'cuisine' ? normaliseCuisine(c.dim) ?? c.dim : c.dim;
-      return {
-        kind: 'correction' as const,
-        source: 'correction',
-        sourceId: `c${stamp}-${i}`,
-        dimension: `${c.target}.${dim}`,
-        delta: c.target === 'behaviour' ? c.value : c.value * 10,
-        weight: EVIDENCE_WEIGHT.correction,
-        note: 'set by you',
-      };
-    })
-  );
-  const after = await persistProfile(userId, 'correction', ids);
-  track(userId, 'feedback_corrected', { count: ids.length });
-  res.json({ profile: await profileView(userId, after!), changes: diffProfiles(before, after!, 'correction', null) });
+router.post('/correct', (_req: AuthRequest, res: Response) => {
+  res.status(410).json({ error: 'Your Taste Genome now evolves from the meals you log, so it cannot be edited directly.', code: 'genome_locked' });
 });
 
 router.post('/confirm', async (req: AuthRequest, res: Response) => {
@@ -203,10 +223,12 @@ router.get('/evolution', async (req: AuthRequest, res: Response) => {
       // What moved since the previous stored state (display scale 0–10, ≥0.3 points).
       const changes = prev?.flavor && data.flavor
         ? Object.keys(data.flavor)
-            .map((dim) => ({ dim, label: FLAVOR_LABEL[dim as keyof typeof FLAVOR_LABEL] ?? dim, from: Math.round((prev.flavor![dim] ?? 0)) / 10, to: Math.round(data.flavor![dim]) / 10 }))
-            .filter((c) => Math.abs(c.to - c.from) >= 0.3)
-            .sort((a, b) => Math.abs(b.to - b.from) - Math.abs(a.to - a.from))
+            .map((dim) => ({ dim, label: FLAVOR_LABEL[dim as keyof typeof FLAVOR_LABEL] ?? dim, move: (data.flavor![dim] ?? 0) - (prev.flavor![dim] ?? 0) }))
+            .filter((c) => Math.abs(c.move) >= 1)
+            .sort((a, b) => Math.abs(b.move) - Math.abs(a.move))
             .slice(0, 4)
+            // Words only: the scale behind it stays private.
+            .map((c) => ({ dim: c.dim, text: `${c.move > 0 ? 'More' : 'Less'} drawn to ${c.label.toLowerCase()}` }))
         : [];
       return { id: s.id, createdAt: s.createdAt, ...data, identityName: identityBySlug(data.identity)?.title ?? null, identityChanged: !!prev && prev.identity !== data.identity, changes };
     }),

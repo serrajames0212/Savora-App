@@ -9,7 +9,7 @@ import prisma from '../lib/prisma';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { track } from '../lib/events';
 import { addEvidence, loadProfile, persistProfile, profileView, revokeEvidenceForSource } from '../services/taste/store';
-import { describeEvidence, diffProfiles, feedbackEvidence, reactionEvidence, type Reaction } from '../services/taste/learning';
+import { EXPERIENCE_TAGS, FOOD_TAGS, describeEvidence, diffProfiles, feedbackEvidence, mealWeight, reactionEvidence, tagEvidence, type Reaction } from '../services/taste/learning';
 import { followUpQuestion } from '../services/taste/feedback';
 import type { FlavorDim } from '../services/taste/dimensions';
 
@@ -26,8 +26,14 @@ const createSchema = z.object({
   company: z.string().max(60).nullable().optional(),
   memory: z.string().max(500).nullable().optional(),
   moodTag: z.string().max(30).nullable().optional(),
+  dish: z.string().max(120).nullable().optional(),
+  tags: z.array(z.string().max(30)).max(12).default([]),
+  chosenByMe: z.boolean().default(true),
+  occasion: z.string().max(30).nullable().optional(),
+  checkInId: z.string().max(40).nullable().optional(),
   idempotencyKey: z.string().max(80).optional(),
 });
+const KNOWN_TAGS = new Set<string>([...Object.keys(FOOD_TAGS), ...EXPERIENCE_TAGS]);
 
 async function dishContext(userId: string, recipeId?: string | null, placeId?: string | null) {
   let vector: Partial<Record<FlavorDim, number>> | null = null;
@@ -54,6 +60,7 @@ function serialise(l: Awaited<ReturnType<typeof prisma.mealLog.findFirst>>) {
   return {
     id: l.id, kind: l.kind, name: l.recipeName, recipeId: l.recipeId, placeId: l.placeId, placeName: l.placeName, cuisine: l.cuisine,
     reaction: l.reaction, wouldHaveAgain: l.wouldHaveAgain, feedbackText: l.feedbackText, company: l.company, memory: l.memory,
+    dish: l.dish, tags: l.tags, chosenByMe: l.chosenByMe, occasion: l.occasion,
     loggedAt: l.loggedAt,
   };
 }
@@ -77,11 +84,24 @@ router.post('/', async (req: AuthRequest, res: Response) => {
       userId, kind: b.kind, recipeId: b.recipeId ?? null, placeId: b.placeId ?? null, placeName: ctx.placeName, recipeName: b.name,
       cuisine: ctx.cuisine, reaction: b.reaction ?? null, wouldHaveAgain: b.wouldHaveAgain ?? null, company: b.company ?? null,
       memory: b.memory ?? null, moodTag: b.moodTag ?? null, idempotencyKey: b.idempotencyKey ? `${userId}:${b.idempotencyKey}` : null,
+      dish: b.dish?.trim() || null, tags: b.tags.filter((t) => KNOWN_TAGS.has(t)), chosenByMe: b.chosenByMe, occasion: b.occasion ?? null,
     },
   });
+  if (b.checkInId) {
+    const closed = await prisma.checkIn.updateMany({ where: { id: b.checkInId, userId, status: 'open' }, data: { status: 'answered', mealLogId: log.id } });
+    if (closed.count) track(userId, 'checkin_answered');
+  } else {
+    // Logging a meal for a place or recipe answers any open "How was it?" for it.
+    await prisma.checkIn.updateMany({ where: { userId, status: 'open', OR: [b.placeId ? { placeId: b.placeId } : { id: '-' }, b.recipeId ? { recipeId: b.recipeId } : { id: '-' }] }, data: { status: 'answered', mealLogId: log.id } });
+  }
   let changes: ReturnType<typeof diffProfiles> = [];
-  if (b.reaction && before) {
-    const ids = await addEvidence(userId, reactionEvidence({ logId: log.id, reaction: b.reaction as Reaction, dishVector: ctx.vector, cuisine: ctx.cuisine }));
+  const mult = mealWeight({ reaction: b.reaction, wouldHaveAgain: b.wouldHaveAgain, chosenByMe: b.chosenByMe });
+  if (before) {
+    const rows = [
+      ...(b.reaction ? reactionEvidence({ logId: log.id, reaction: b.reaction as Reaction, dishVector: ctx.vector, cuisine: ctx.cuisine, multiplier: mult }) : []),
+      ...tagEvidence(log.id, b.tags, b.chosenByMe ? 1 : 0.5),
+    ];
+    const ids = await addEvidence(userId, rows);
     if (ids.length) {
       const after = await persistProfile(userId, 'meal_reaction', ids);
       if (after) changes = diffProfiles(before, after, 'meal_log', log.id);
@@ -102,9 +122,10 @@ router.post('/:id/feedback', async (req: AuthRequest, res: Response) => {
 
   const before = await loadProfile(userId);
   // Re-answering replaces the earlier answer's evidence rather than stacking it.
-  await prisma.tasteEvidence.updateMany({ where: { userId, source: 'meal_log', sourceId: log.id, kind: { in: ['feedback', 'context'] }, revokedAt: null }, data: { revokedAt: new Date() } });
-  await prisma.tasteEvidence.deleteMany({ where: { userId, source: 'meal_log', sourceId: log.id, kind: { in: ['feedback', 'context'] }, revokedAt: { not: null } } });
-  const { rows, understood } = feedbackEvidence(log.id, body.data.text);
+  const fbOnly = { userId, source: 'meal_log', sourceId: log.id, kind: { in: ['feedback', 'context'] }, idempotencyKey: { startsWith: 'fb:' } };
+  await prisma.tasteEvidence.updateMany({ where: { ...fbOnly, revokedAt: null }, data: { revokedAt: new Date() } });
+  await prisma.tasteEvidence.deleteMany({ where: { ...fbOnly, revokedAt: { not: null } } });
+  const { rows, understood } = feedbackEvidence(log.id, body.data.text, log.chosenByMe ? 1 : 0.5);
   await prisma.mealLog.update({ where: { id: log.id }, data: { feedbackText: body.data.text.trim() } });
   const ids = await addEvidence(userId, rows);
   const after = await persistProfile(userId, 'meal_feedback', ids);
@@ -145,7 +166,8 @@ router.patch('/:id', async (req: AuthRequest, res: Response) => {
   if (body.data.reaction !== undefined && body.data.reaction !== log.reaction) {
     await prisma.tasteEvidence.deleteMany({ where: { userId, source: 'meal_log', sourceId: log.id, kind: 'reaction' } });
     const ctx = await dishContext(userId, log.recipeId, log.placeId);
-    const ids = body.data.reaction ? await addEvidence(userId, reactionEvidence({ logId: log.id, reaction: body.data.reaction as Reaction, dishVector: ctx?.vector, cuisine: log.cuisine })) : [];
+    const mult = mealWeight({ reaction: body.data.reaction, wouldHaveAgain: body.data.wouldHaveAgain ?? log.wouldHaveAgain, chosenByMe: log.chosenByMe });
+    const ids = body.data.reaction ? await addEvidence(userId, reactionEvidence({ logId: log.id, reaction: body.data.reaction as Reaction, dishVector: ctx?.vector, cuisine: log.cuisine, multiplier: mult })) : [];
     const after = await persistProfile(userId, 'meal_edit', ids);
     if (before && after) changes = diffProfiles(before, after, 'meal_log', log.id);
   }

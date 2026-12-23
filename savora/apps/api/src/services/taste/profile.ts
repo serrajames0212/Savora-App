@@ -27,6 +27,56 @@ export const EVIDENCE_WEIGHT = {
 
 /** Points moved by one feedback signal before weighting (0..100 scale). */
 export const FEEDBACK_POINTS = 12;
+
+/**
+ * Meal learning (private; never shown to people as numbers).
+ * Internally each flavour sits on a 0–500 scale. One meal can move a flavour
+ * by at most MAX_MOVE (1% of the scale). The usual step is smaller; it reaches
+ * the cap only when the previous meals about that flavour agreed. Learning is a
+ * little faster while we know little, then slows. Older meals count less.
+ */
+export const LEARNING = {
+  scale: 500,
+  maxMovePerMeal: 5, // points of 500 (1%)
+  stepEarly: 3, // first EARLY_MEALS meals about a flavour
+  stepLater: 2,
+  earlyMeals: 10,
+  agreeBoost: 5 / 3, // when the 2 previous meals moved the same way
+  halfLifeDays: 365, // a meal a year old counts half
+  /** A meal's signal is normalised by a clearly worded comment (feedback weight × points). */
+  referenceSignal: 12 * 0.6,
+  cuisineMaxMovePerMeal: 3, // cuisines on 0..100
+  textureMaxMovePerMeal: 2,
+} as const;
+
+/** Learning from meals for one dimension: rows of one dimension, any order. Returns the change on 0..100. */
+export function mealLearning(rows: EvidenceRow[], now: Date, maxMove = LEARNING.maxMovePerMeal / (LEARNING.scale / 100)): { change: number; meals: { sourceId: string; sign: number }[] } {
+  const byMeal = new Map<string, { at: Date; signal: number }>();
+  for (const e of rows) {
+    const k = e.sourceId ?? e.id;
+    const cur = byMeal.get(k) ?? { at: e.createdAt, signal: 0 };
+    cur.signal += e.delta * e.weight;
+    if (e.createdAt < cur.at) cur.at = e.createdAt;
+    byMeal.set(k, cur);
+  }
+  const meals = [...byMeal.entries()].sort((a, b) => +a[1].at - +b[1].at);
+  const per100 = LEARNING.scale / 100; // internal points per 0..100 point
+  let change = 0;
+  const signs: number[] = [];
+  meals.forEach(([, m], i) => {
+    const strength = Math.max(-1, Math.min(1, m.signal / LEARNING.referenceSignal));
+    if (strength === 0) return;
+    const sign = Math.sign(strength);
+    const step = i < LEARNING.earlyMeals ? LEARNING.stepEarly : LEARNING.stepLater;
+    const agree = signs.length >= 2 && signs.slice(-2).every((x) => x === sign);
+    const ageDays = Math.max(0, (+now - +m.at) / 86_400_000);
+    const recency = Math.pow(0.5, ageDays / LEARNING.halfLifeDays);
+    const movePts = Math.min(maxMove * per100, step * (agree ? LEARNING.agreeBoost : 1) * Math.abs(strength)) * recency;
+    change += (sign * movePts) / per100;
+    signs.push(sign);
+  });
+  return { change, meals: meals.map(([sourceId, m]) => ({ sourceId, sign: Math.sign(m.signal) })) };
+}
 /** Cuisine scores cannot fall below this from meal evidence alone. */
 export const CUISINE_FLOOR_FROM_EVIDENCE = 35;
 /** Identity changes only when at least this many distinct meals agree. */
@@ -63,7 +113,7 @@ export interface ComputedProfile {
 
 const active = (e: EvidenceRow) => !e.revokedAt;
 
-export function computeProfile(answers: OnboardingAnswers, evidenceIn: EvidenceRow[]): ComputedProfile {
+export function computeProfile(answers: OnboardingAnswers, evidenceIn: EvidenceRow[], now: Date = new Date()): ComputedProfile {
   const base = computeBaseline(answers);
   const evidence = evidenceIn.filter(active).sort((a, b) => +a.createdAt - +b.createdAt);
 
@@ -75,16 +125,12 @@ export function computeProfile(answers: OnboardingAnswers, evidenceIn: EvidenceR
     const key = `flavor.${d}`;
     const rows = evidence.filter((e) => e.dimension === key);
     const lastCorrection = [...rows].reverse().find((e) => e.kind === 'correction');
+    // Corrections are no longer offered; ones made before the change still count.
     let score = lastCorrection ? lastCorrection.delta : base.flavor[d];
-    for (const e of rows) {
-      if (e.kind === 'correction') continue;
-      if (lastCorrection && e.createdAt <= lastCorrection.createdAt) continue;
-      score += e.delta * e.weight;
-      if (e.kind === 'feedback' && e.sourceId) {
-        const dirKey = `${key}:${Math.sign(e.delta)}`;
-        (support[dirKey] ??= new Set()).add(e.sourceId);
-      }
-    }
+    const mealRows = rows.filter((e) => e.kind !== 'correction' && !(lastCorrection && e.createdAt <= lastCorrection.createdAt));
+    const learned = mealLearning(mealRows, now);
+    score += learned.change;
+    for (const m of learned.meals) if (m.sign !== 0) (support[`${key}:${m.sign}`] ??= new Set()).add(m.sourceId);
     flavor[d] = clamp(score);
     weightSum[d] += rows.reduce((s, e) => s + Math.abs(e.weight), 0);
   }
@@ -97,9 +143,10 @@ export function computeProfile(answers: OnboardingAnswers, evidenceIn: EvidenceR
 
   const textures = { ...base.textures };
   for (const t of TEXTURES) {
-    for (const e of evidence.filter((x) => x.dimension === `texture.${t}`)) {
-      textures[t] = clamp((e.kind === 'correction' ? e.delta : textures[t] + e.delta * e.weight));
-    }
+    const rows = evidence.filter((x) => x.dimension === `texture.${t}`);
+    const corr = [...rows].reverse().find((e) => e.kind === 'correction');
+    if (corr) textures[t] = clamp(corr.delta);
+    textures[t] = clamp(textures[t] + mealLearning(rows.filter((e) => e.kind !== 'correction' && !(corr && e.createdAt <= corr.createdAt)), now, LEARNING.textureMaxMovePerMeal).change);
   }
 
   const behaviour = { ...base.behaviour };
@@ -113,15 +160,14 @@ export function computeProfile(answers: OnboardingAnswers, evidenceIn: EvidenceR
   }
 
   const cuisines = { ...base.cuisines };
-  for (const e of evidence.filter((x) => x.dimension.startsWith('cuisine.'))) {
-    const c = e.dimension.slice('cuisine.'.length);
-    if (e.kind === 'correction') {
-      cuisines[c] = clamp(e.delta);
-      continue;
-    }
-    const before = cuisines[c] ?? 50;
-    const next = before + e.delta * e.weight;
-    cuisines[c] = clamp(Math.max(next, Math.min(before, CUISINE_FLOOR_FROM_EVIDENCE)));
+  const cuisineDims = new Set(evidence.filter((x) => x.dimension.startsWith('cuisine.')).map((x) => x.dimension.slice('cuisine.'.length)));
+  for (const c of cuisineDims) {
+    const rows = evidence.filter((x) => x.dimension === `cuisine.${c}`);
+    const corr = [...rows].reverse().find((e) => e.kind === 'correction');
+    const before = corr ? clamp(corr.delta) : cuisines[c] ?? 50;
+    const learned = mealLearning(rows.filter((e) => e.kind !== 'correction' && !(corr && e.createdAt <= corr.createdAt)), now, LEARNING.cuisineMaxMovePerMeal);
+    // A cuisine is never pushed into a lasting dislike by meals alone.
+    cuisines[c] = clamp(Math.max(before + learned.change, Math.min(before, CUISINE_FLOOR_FROM_EVIDENCE)));
   }
 
   // Identity uses stated flavour plus only those meal-driven changes that

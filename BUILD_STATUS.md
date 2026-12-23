@@ -90,3 +90,8 @@ After James tried it on his phone: Discover city search returned nothing for tow
 - Recipes show ½ lime, 1 litre, 2 slices; shopping list has bigger tick boxes and the recipe name on its own line; Reserve usage line fixed for unlimited plans.
 - Food reactions in onboarding fit on one row; clickable cards work with keyboard and screen readers; Directions/Reserve/Call are proper links.
 Tests: unit 34/34, API journey 58/58, extra acceptance 20/20, browser journey 15/15 at 360/390/1440 (A) and 390 (B).
+
+## Taste Genome learns only from meals — 2026-12-23
+Approved by James in the thread. Genome locked (one redo in the first 7 days); hidden capped learning (≤1% of a 0–500 scale per meal, bigger steps only when meals agree, recency decay); restaurant logs ask what you had, did you enjoy it, would you order it again, quick tags, "someone else chose"; "Going here" and recipe check-ins; learning shown in words; privacy note on Your data. Migration `20261223124905_genome_learning_checkins` is additive (new columns with defaults, new `CheckIn` table).
+Acceptance T2 changed: chilli heat can no longer be set directly, so the check is now "direct edit refused; four agreeing meals raise heat; one meal moves it ≤0.1; aromatic spice unchanged".
+Tests: unit 37/37, API journey 65/65, extra acceptance 21/21, browser journey 15/15 (A 390, B 390, A 360), genome flow script pass.

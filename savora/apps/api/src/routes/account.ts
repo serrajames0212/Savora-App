@@ -22,7 +22,7 @@ router.get('/me', async (req: AuthRequest, res: Response) => {
 
 router.get('/export', async (req: AuthRequest, res: Response) => {
   const userId = req.userId!;
-  const [user, answers, dietary, flavor, identity, evidence, snapshots, recipes, favorites, meals, list, subscription, sessions, reviews, posts] = await Promise.all([
+  const [user, answers, dietary, flavor, identity, evidence, snapshots, recipes, favorites, meals, list, subscription, sessions, reviews, posts, checkIns] = await Promise.all([
     prisma.user.findUnique({ where: { id: userId }, select: { id: true, email: true, name: true, createdAt: true, onboardingComplete: true } }),
     prisma.tasteAnswers.findUnique({ where: { userId } }),
     prisma.dietaryProfile.findUnique({ where: { userId } }),
@@ -38,9 +38,10 @@ router.get('/export', async (req: AuthRequest, res: Response) => {
     prisma.discoverySession.findMany({ where: { userId }, select: { id: true, city: true, createdAt: true, placeIds: true } }),
     prisma.restaurantReview.findMany({ where: { userId } }),
     prisma.communityPost.findMany({ where: { userId } }),
+    prisma.checkIn.findMany({ where: { userId } }),
   ]);
   res.setHeader('Content-Disposition', 'attachment; filename="paliato-export.json"');
-  res.json({ exportedAt: new Date().toISOString(), user, answers, dietary, flavor, identity, evidence, snapshots, recipes, favorites, meals, shoppingList: list, subscription, discoverySessions: sessions, reviews, posts });
+  res.json({ exportedAt: new Date().toISOString(), user, answers, dietary, flavor, identity, evidence, snapshots, recipes, favorites, meals, shoppingList: list, subscription, discoverySessions: sessions, reviews, posts, checkIns });
 });
 
 router.post('/delete', async (req: AuthRequest, res: Response) => {
@@ -74,6 +75,7 @@ router.post('/delete', async (req: AuthRequest, res: Response) => {
     prisma.searchHistory.deleteMany({ where: { userId } }),
     prisma.discoverySession.deleteMany({ where: { userId } }),
     prisma.cookProgress.deleteMany({ where: { userId } }),
+    prisma.checkIn.deleteMany({ where: { userId } }),
     prisma.requestKey.deleteMany({ where: { userId } }),
     prisma.analyticsEvent.deleteMany({ where: { userId } }),
     prisma.contentReport.deleteMany({ where: { reporterId: userId } }),

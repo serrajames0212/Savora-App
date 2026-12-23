@@ -68,64 +68,64 @@ export const IdentityGenomePage: React.FC = () => {
   );
 };
 
-export const FlavorGenomePage: React.FC = () => {
-  const [params] = useSearchParams();
+/** Words, not numbers: the scoring behind the genome stays private. */
+const level = (score: number | null): string =>
+  score === null ? 'Still learning' : score >= 7.5 ? 'Strong pull' : score >= 6 ? 'You enjoy it' : score >= 4 ? 'Neutral' : score >= 2.5 ? 'Not a big draw' : 'Rarely your thing';
+
+export const RedoGenomeCard: React.FC = () => {
+  const nav = useNavigate();
   const qc = useQueryClient();
+  const st = useQuery({ queryKey: ['redo'], queryFn: async () => (await api.get('/taste/redo')).data as { available: boolean; until: string | null; used: boolean } });
+  const [confirm, setConfirm] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!st.data?.available) return null;
+  const until = st.data.until ? new Date(st.data.until).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }) : '';
+  const go = async () => {
+    try {
+      await api.post('/taste/redo');
+      qc.clear();
+      useUserStore.getState().setOnboardingComplete(false);
+      nav('/onboarding', { replace: true });
+    } catch (e) {
+      setErr(problem(e).message);
+    }
+  };
+  return (
+    <Card>
+      <H2 style={{ fontSize: 20 }}>Doesn’t sound like you?</H2>
+      <P muted>You can redo your Taste Genome once, until {until}. Your allergies, diet and logged meals are kept. After that, it only changes through the meals you log.</P>
+      {err && <Notice tone="error">{err}</Notice>}
+      {confirm ? (
+        <Row><Button onClick={go}>Yes, redo it now</Button><Button variant="secondary" onClick={() => setConfirm(false)}>Cancel</Button></Row>
+      ) : <Button variant="secondary" onClick={() => setConfirm(true)}>Redo my Taste Genome</Button>}
+    </Card>
+  );
+};
+
+export const FlavorGenomePage: React.FC = () => {
   const t = useTaste();
-  const [adjust, setAdjust] = useState(params.get('adjust') === '1');
-  const [draft, setDraft] = useState<Record<string, number>>({});
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
-  useEffect(() => { if (t.data) setDraft(Object.fromEntries(t.data.flavor.axes.map((a) => [a.dim, a.score ?? 5]))); }, [t.data]);
   if (t.isLoading) return <Loading />;
   if (!t.data) return <Page><Notice tone="error">Profile not found.</Notice></Page>;
   const f = t.data.flavor;
-  const changed = f.axes.filter((a) => draft[a.dim] !== undefined && draft[a.dim] !== (a.score ?? 5) && !(a.score === null && draft[a.dim] === 5));
-  const save = async () => {
-    setBusy(true);
-    try {
-      const r = await api.post('/taste/correct', { corrections: changed.map((a) => ({ target: 'flavor', dim: a.dim, value: draft[a.dim] })) });
-      qc.setQueryData(['taste'], r.data.profile);
-      qc.invalidateQueries({ queryKey: ['home'] });
-      setMsg(`Saved ${changed.length} change${changed.length === 1 ? '' : 's'}. Your suggestions now use them.`);
-      setAdjust(false);
-    } catch (e) {
-      setMsg(problem(e).message);
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <Page label="Flavour Genome">
       <BackLink />
       <Eyebrow color={C.bronze}>Flavour Genome</Eyebrow>
       <H1>{f.personality}</H1>
-      <FlavorWheel axes={adjust ? f.axes.map((a) => ({ ...a, score: draft[a.dim] ?? a.score })) : f.axes} size={320} />
-      {msg && <Notice tone="ok">{msg}</Notice>}
-      <Row style={{ margin: '12px 0' }}>
-        {adjust ? (
-          <>
-            <Button loading={busy} disabled={!changed.length} onClick={save}>Save {changed.length || ''} change{changed.length === 1 ? '' : 's'}</Button>
-            <Button variant="secondary" onClick={() => { setAdjust(false); setDraft(Object.fromEntries(f.axes.map((a) => [a.dim, a.score ?? 5]))); }}>Cancel</Button>
-          </>
-        ) : <Button variant="secondary" onClick={() => setAdjust(true)}>Adjust this</Button>}
-      </Row>
+      <FlavorWheel axes={f.axes} size={320} />
+      <P muted style={{ margin: '12px 0' }}>Your genome evolves from the meals you log and how you felt about them. One meal changes it only a little; a pattern changes it more.</P>
       <Stack gap={10}>
         {f.axes.map((a) => (
           <Card key={a.dim} as="article" label={a.label}>
             <Row style={{ justifyContent: 'space-between' }} wrap={false}>
               <div style={{ fontFamily: F.body, color: C.ivory, fontSize: 16 }}>{a.label}</div>
-              <div style={{ fontFamily: F.mono, color: a.score === null ? C.muted : C.bronze, fontSize: 14 }}>{adjust ? (draft[a.dim] ?? 5).toFixed(1) : a.score === null ? 'Still learning' : a.score.toFixed(1)}</div>
+              <div style={{ fontFamily: F.body, color: a.score === null ? C.muted : C.bronze, fontSize: 14 }}>{level(a.score)}</div>
             </Row>
             <P muted small style={{ margin: '4px 0 0' }}>{a.plain}. For example: {a.foods.slice(0, 3).join(', ')}.</P>
-            {adjust ? (
-              <input type="range" min={0} max={10} step={0.5} value={draft[a.dim] ?? 5} aria-label={`${a.label}, 0 to 10`} onChange={(e) => setDraft({ ...draft, [a.dim]: Number(e.target.value) })} style={{ width: '100%', minHeight: 44, accentColor: C.bronze }} />
-            ) : (
-              <div aria-hidden style={{ height: 6, background: C.border, borderRadius: 3, marginTop: 8 }}><div style={{ width: `${(a.score ?? 0) * 10}%`, height: 6, background: C.bronze, opacity: 0.4 + a.confidence * 0.6, borderRadius: 3 }} /></div>
-            )}
-            {!adjust && <P muted small style={{ margin: '6px 0 0' }}>Confidence: {a.confidence >= 0.66 ? 'high' : a.confidence >= 0.33 ? 'medium' : a.confidence > 0 ? 'low' : 'none yet'}</P>}
+            <div aria-hidden style={{ height: 6, background: C.border, borderRadius: 3, marginTop: 8 }}><div style={{ width: `${(a.score ?? 0) * 10}%`, height: 6, background: C.bronze, opacity: 0.4 + a.confidence * 0.6, borderRadius: 3 }} /></div>
           </Card>
         ))}
+        <RedoGenomeCard />
       </Stack>
     </Page>
   );
@@ -191,9 +191,9 @@ export const EvolutionPage: React.FC = () => {
                   <P small style={{ margin: 0 }}>{s.identityChanged ? 'New identity: ' : ''}{s.identityName ?? String(s.identity).replace(/-/g, ' ')}</P>
                   {s.changes?.length ? (
                     <ul style={{ margin: '6px 0 0', paddingLeft: 16, fontFamily: F.body, fontSize: 13, color: C.text2, lineHeight: 1.5 }}>
-                      {s.changes.map((c: { dim: string; label: string; from: number; to: number }) => <li key={c.dim}>{c.label} {c.from.toFixed(1)} → {c.to.toFixed(1)}</li>)}
+                      {s.changes.map((c: { dim: string; text: string }) => <li key={c.dim}>{c.text}</li>)}
                     </ul>
-                  ) : <P muted small style={{ margin: '4px 0 0' }}>{s.reason === 'onboarding' ? 'Your starting point.' : 'No flavour moved by more than 0.3.'}</P>}
+                  ) : <P muted small style={{ margin: '4px 0 0' }}>{s.reason === 'onboarding' ? 'Your starting point.' : 'A small step. Patterns show over several meals.'}</P>}
                 </div>
               </div>
             </Card>
@@ -355,6 +355,10 @@ export const AccountPage: React.FC = () => {
     <Page label="Your data">
       <BackLink />
       <H1>Your data</H1>
+      <Card>
+        <H2>How Paliato learns</H2>
+        <P muted>Paliato builds your taste profile from your onboarding answers and from the meals you log: what you ate, whether you enjoyed it, and anything you tell us about it. It uses this only to rank recipes and restaurants for you. Your allergies and diet are never changed by learning. You can download everything below, or delete your account and all of it.</P>
+      </Card>
       <Card><H2>Export</H2><P muted>Everything Paliato stores about you, as a JSON file.</P><Button variant="secondary" onClick={download}>Download my data</Button></Card>
       <Card style={{ marginTop: 12 }}>
         <H2>Delete account</H2>

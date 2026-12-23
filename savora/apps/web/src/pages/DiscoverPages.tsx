@@ -272,6 +272,7 @@ export const PlacePage: React.FC = () => {
   const q = useQuery<{ place: PlaceCard & Record<string, any>; guidance: Guidance }>({ queryKey: ['place', placeId], queryFn: async () => (await api.get(`/places/${placeId}`, { params: { time: search.get('time') ?? undefined, date: search.get('date') ?? undefined } })).data });
   const [msg, setMsg] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   const [logOpen, setLogOpen] = useState(false);
+  const going = useQuery<{ going: boolean }>({ queryKey: ['going', placeId], queryFn: async () => (await api.get(`/checkins/going/${placeId}`)).data });
   if (q.isLoading) return <Loading label="Opening place" />;
   if (q.isError || !q.data) return <Page><BackLink /><Notice tone="error">Place not found.</Notice></Page>;
   const { place: p, guidance: g } = q.data;
@@ -290,6 +291,21 @@ export const PlacePage: React.FC = () => {
     }
   };
   const evt = (kind: string) => api.post(`/places/${p.id}/events`, { kind }).catch(() => {});
+  const toggleGoing = async () => {
+    try {
+      if (going.data?.going) {
+        await api.delete(`/checkins/going/${p.id}`);
+        setMsg({ tone: 'ok', text: 'Plans changed. We won’t ask about this one.' });
+      } else {
+        await api.post('/checkins/going', { placeId: p.id, date: search.get('date'), time: search.get('time') });
+        track('going_here');
+        setMsg({ tone: 'ok', text: 'Enjoy! We’ll ask how it went afterwards, so Paliato can learn what you like.' });
+      }
+      qc.invalidateQueries({ queryKey: ['going', placeId] });
+    } catch (e) {
+      setMsg({ tone: 'error', text: problem(e).message });
+    }
+  };
 
   return (
     <Page label={p.name}>
@@ -316,6 +332,7 @@ export const PlacePage: React.FC = () => {
         {p.directionsUrl ? <LinkButton href={p.directionsUrl} onClick={() => { evt('directions'); track('directions_requested'); }}>Directions</LinkButton> : null}
         {p.reservationUrl ? <LinkButton href={p.reservationUrl} variant="secondary" onClick={() => evt('reservation')}>Reserve a table</LinkButton> : null}
         {p.phone ? <LinkButton href={`tel:${p.phone}`} variant="secondary">Call</LinkButton> : null}
+        <Button variant={going.data?.going ? 'secondary' : 'primary'} onClick={toggleGoing}>{going.data?.going ? 'Going ✓' : 'Going here'}</Button>
         <Button variant="secondary" onClick={toggleSave}>{p.saved ? 'Saved ✓' : 'Save'}</Button>
         <Button variant="secondary" onClick={() => { evt('visited'); setLogOpen(true); }}>I ate here</Button>
       </Row>
@@ -360,7 +377,7 @@ export const PlacePage: React.FC = () => {
       )}
       {p.hours?.length ? (<><Divider /><Eyebrow>Hours ({p.timeZone})</Eyebrow>{p.hours.map((h: string) => <P key={h} small style={{ margin: 0 }}>{h}</P>)}</>) : null}
       <P muted small style={{ marginTop: 12 }}>{p.attribution} · Checked {new Date(p.fetchedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</P>
-      <LogMealSheet open={logOpen} onClose={() => setLogOpen(false)} target={{ kind: 'ordered', placeId: p.id, name: p.name }} />
+      <LogMealSheet open={logOpen} onClose={() => setLogOpen(false)} onLogged={() => qc.invalidateQueries({ queryKey: ['going', placeId] })} target={{ kind: 'ordered', placeId: p.id, name: p.name }} />
     </Page>
   );
 };

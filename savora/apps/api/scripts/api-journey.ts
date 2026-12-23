@@ -4,6 +4,7 @@
  * Exits non-zero on the first failed check and prints a JSON evidence log.
  */
 import { DINER_A, DINER_B, DINER_RESTRICTED } from '../src/fixtures/diners';
+import prisma from '../src/lib/prisma';
 
 const BASE = process.env.API_URL ?? 'http://localhost:4000/api';
 const evidence: { check: string; ok: boolean; detail?: unknown }[] = [];
@@ -139,7 +140,26 @@ async function main() {
   r = await call(a.token, 'POST', `/meal-log/${r.json.log.id}/feedback`, { text: 'Lovely but too expensive' });
   check('price feedback is context, not taste', r.json.understood.some((u: any) => u.dimension === 'context.budget') && !r.json.changes.some((c: any) => c.dimension.startsWith('flavor.')), r.json.changes);
   r = await call(a.token, 'POST', '/taste/correct', { corrections: [{ target: 'flavor', dim: 'heat', value: 2 }] });
-  check('manual correction applies', r.json.profile.flavor.axes.find((x: any) => x.dim === 'heat').score === 2);
+  check('manual genome edits are refused (genome learns from meals only)', r.status === 410, r.json);
+  r = await call(a.token, 'POST', '/taste/onboarding/complete', { answers: DINER_B });
+  check('onboarding cannot be re-submitted once the genome is set', r.status === 409 && r.json.code === 'genome_locked', r.json);
+  r = await call(a.token, 'GET', '/taste/redo');
+  check('one redo is offered in the first 7 days', r.json.available === true && !!r.json.until, r.json);
+
+  // Going here → due check-in → answering closes it
+  r = await call(a.token, 'POST', '/checkins/going', { placeId: topPlace.id, date: '2020-01-01', time: '20:00' });
+  check('"Going here" creates a check-in', r.status === 201 && r.json.checkIn.status === 'open', r.json);
+  // Time travel for the test only: pretend the visit was yesterday.
+  await prisma.checkIn.update({ where: { id: r.json.checkIn.id }, data: { dueAt: new Date(Date.now() - 60_000) } });
+  r = await call(a.token, 'GET', '/checkins/due');
+  check('the check-in is due after the visit', r.json.checkIn?.placeId === topPlace.id, r.json);
+  const ci = r.json.checkIn.id;
+  r = await call(a.token, 'POST', '/meal-log', { kind: 'ordered', placeId: topPlace.id, name: 'Sea bass', dish: 'Grilled sea bass', reaction: 'loved', wouldHaveAgain: true, tags: ['too_salty', 'slow_service'], checkInId: ci, idempotencyKey: 'ci-1' });
+  check('restaurant log keeps dish and tags', r.status === 201 && r.json.log.dish === 'Grilled sea bass' && r.json.log.tags.includes('slow_service'), r.json.log);
+  const ev = await call(a.token, 'GET', `/meal-log/${r.json.log.id}`);
+  check('food tag teaches taste; service tag does not', ev.json.learned.some((l: any) => l.dimension === 'flavor.salt') && !ev.json.learned.some((l: any) => /service/i.test(l.text)), ev.json.learned.map((l: any) => l.text));
+  r = await call(a.token, 'GET', '/checkins/due');
+  check('answered check-in is not asked again', !r.json.checkIn || r.json.checkIn.id !== ci, r.json);
 
   // ── Diner B differs ──
   const b = await account('diner-b');

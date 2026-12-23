@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import api, { problem } from '../lib/api';
@@ -6,6 +6,7 @@ import { Brand } from '../ui/Brand';
 import { FlavorCard, IdentityCard } from '../ui/Genome';
 import { Button, C, Card, Eyebrow, F, H2, LinkButton, Loading, Notice, P, Page, Row, Stack } from '../ui/kit';
 import { MOODS } from './cookShared';
+import { LogMealSheet } from './LogMeal';
 
 interface HomeSummary {
   needsOnboarding: boolean;
@@ -24,10 +25,45 @@ const greeting = () => {
   return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
 };
 
+interface CheckInView { id: string; kind: 'place' | 'recipe'; placeId: string | null; placeName: string | null; recipeId: string | null; recipeTitle: string | null }
+
+/** One gentle "How was it?" at a time, for a place marked "Going here" or a recipe started in Cook Mode. */
+const CheckInCard: React.FC<{ c: CheckInView }> = ({ c }) => {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const place = c.kind === 'place';
+  const name = (place ? c.placeName : c.recipeTitle) ?? (place ? 'that place' : 'that recipe');
+  const skip = async () => {
+    await api.post(`/checkins/${c.id}/skip`).catch(() => {});
+    qc.invalidateQueries({ queryKey: ['checkin'] });
+  };
+  return (
+    <>
+      <Card accent>
+        <Eyebrow color={C.bronze}>{place ? 'After your visit' : 'After cooking'}</Eyebrow>
+        <H2 style={{ fontSize: 22 }}>{place ? `How was ${name}?` : `How did ${name} turn out?`}</H2>
+        <P muted>{place ? 'Tell us what you had and whether you enjoyed it.' : 'Did you enjoy it?'} It takes ten seconds and helps Paliato learn your taste.</P>
+        <Row>
+          <Button onClick={() => setOpen(true)}>Tell us</Button>
+          <Button variant="ghost" onClick={skip}>Skip</Button>
+        </Row>
+      </Card>
+      <LogMealSheet
+        open={open}
+        // Refresh only once the sheet closes, so the follow-up question isn't unmounted.
+        onClose={() => { setOpen(false); qc.invalidateQueries({ queryKey: ['checkin'] }); }}
+        checkInId={c.id}
+        target={place ? { kind: 'ordered', placeId: c.placeId ?? undefined, name } : { kind: 'cooked', recipeId: c.recipeId ?? undefined, name }}
+      />
+    </>
+  );
+};
+
 const HomePage: React.FC = () => {
   const nav = useNavigate();
   const qc = useQueryClient();
   const q = useQuery<HomeSummary>({ queryKey: ['home'], queryFn: async () => (await api.get('/home/summary', { params: { hour: new Date().getHours() } })).data });
+  const due = useQuery<{ checkIn: CheckInView | null }>({ queryKey: ['checkin'], queryFn: async () => (await api.get('/checkins/due')).data });
 
   if (q.isLoading) return <Loading label="Opening Paliato" />;
   if (q.isError) return <Page><Notice tone="error" title="Home could not load" action={<Button variant="secondary" onClick={() => q.refetch()}>Try again</Button>}>{problem(q.error).message}</Notice></Page>;
@@ -45,9 +81,10 @@ const HomePage: React.FC = () => {
       <Brand compact greeting={`${greeting()}, ${h.name}`} tagline="What does tonight taste like?" />
       <Page wide>
         <Stack gap={20}>
-          {(h.resume.followUp || h.resume.cooking) && (
+          {due.data?.checkIn && <CheckInCard c={due.data.checkIn} />}
+          {((h.resume.followUp && !due.data?.checkIn) || h.resume.cooking) && (
             <Stack gap={8}>
-              {h.resume.followUp && (
+              {h.resume.followUp && !due.data?.checkIn && (
                 <Notice title={`How was ${h.resume.followUp.name}?`} action={<LinkButton variant="secondary" to={`/log/${h.resume.followUp.logId}`}>Answer one question</LinkButton>}>
                   One answer helps Paliato learn. You can skip it.
                 </Notice>

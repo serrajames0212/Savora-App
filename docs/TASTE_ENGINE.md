@@ -36,3 +36,11 @@ Seven prototypes (Curious Traditionalist, Restless Explorer, Comfort Keeper, Qui
 
 ## Recipe variety
 Novelty is the **maximum** similarity to any of the last 50 recipes (≥ 0.72 is rejected), plus exact duplicate checks (title key and fingerprint hash) across the full history. If nothing valid and new remains, the app says so and suggests what to change instead of repeating or relaxing a boundary.
+
+## Learning from meals only (James, 23 Dec 2026)
+- **No manual edits.** `POST /taste/correct` returns 410. Re-submitting onboarding returns 409 (`genome_locked`). One exception: a single redo within 7 days of the first onboarding (`POST /taste/redo`), which keeps allergies, diet and logged meals. Allergies and diet stay editable at any time (`/dietary`).
+- **Hidden scale.** Learning works on a private 0–500 scale per flavour (stored as 0–100 with decimals). People see words ("Strong pull", "More drawn to smoke & char"), never numbers.
+- **Per-meal move** (`LEARNING` in `services/taste/profile.ts`): a meal's signal is normalised to −1..1 (a clear comment or food tag = 1; a "loved" reaction ≈ 0.4). Step 3 points of 500 for a flavour's first 10 meals, then 2. If the two previous meals about that flavour moved the same way, the step is boosted ×5/3, reaching the cap. Hard cap 5 points of 500 (1%) per meal. Meals lose half their weight per year (recency).
+- **Meal weight** (`mealWeight`): someone else chose it ×0.5; "would order/make it again" agreeing with the reaction ×1.25, disagreeing ×0.75.
+- **Tags.** Food tags (too salty, wanted more heat, loved the char…) become feedback evidence. Experience tags (service, setting, noise, value) are stored on the log and never become taste; "too expensive" is budget context.
+- **Check-ins.** "Going here" on a place → one "How was it?" 2 hours after the planned time (or 12 hours later). Starting Cook Mode → one "How did it turn out?" 12 hours later unless the meal is logged first. Skip closes it; never asked twice.

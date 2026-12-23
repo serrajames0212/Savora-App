@@ -124,7 +124,7 @@ const OnboardingPage: React.FC = () => {
           <FlavorCard profile={reveal} />
           <Row>
             <Button onClick={() => { api.post('/taste/confirm').catch(() => {}); track('first_useful_choice', { from: 'reveal' }); setOnboardingComplete(true); nav('/home', { replace: true }); }}>That sounds right</Button>
-            <Button variant="secondary" onClick={() => { setOnboardingComplete(true); nav('/genome/flavor?adjust=1', { replace: true }); }}>Adjust this</Button>
+            <Button variant="secondary" onClick={() => { setOnboardingComplete(true); nav('/genome/flavor', { replace: true }); }}>Doesn’t sound like me</Button>
           </Row>
         </Stack>
       </Page>

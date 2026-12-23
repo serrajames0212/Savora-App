@@ -143,7 +143,7 @@ async function main() {
   await page.getByLabel(/What made it work for you\?/).fill(WHO === 'B' ? 'Loved the browned edges but it needed more spice' : 'Loved the sharp lemon but it was a bit too rich');
   await shot(page, '10-follow-up', false);
   await page.getByRole('button', { name: 'Tell Paliato' }).click();
-  await page.getByText('What Paliato learned').waitFor();
+  await page.getByText('What Paliato noticed').waitFor();
   const learnedText = await page.locator('[role="dialog"]').innerText();
   check('Learning shown after one answer', /↑|↓/.test(learnedText), learnedText);
   await shot(page, '11-learned', false);

@@ -13,6 +13,8 @@ import { checkAllowance, consumeAllowance } from '../services/billing/plans';
 import { loadProfile } from '../services/taste/store';
 import { aiAvailable } from '../lib/ai';
 
+import { ensureRecipeCheckIn } from './checkins';
+
 const router = Router();
 router.use(authMiddleware);
 
@@ -152,7 +154,9 @@ router.put('/:id/progress', async (req: AuthRequest, res: Response) => {
     update: { step: body.data.step, servings: body.data.servings ?? undefined },
   });
   track(userId, existing ? 'cook_step_completed' : 'cooking_started', { step: body.data.step });
+  if (!existing) await ensureRecipeCheckIn(userId, r.id);
   res.json({ ok: true });
 });
 
 export default router;
+
