@@ -1,117 +1,98 @@
+/**
+ * Saved: recipes and places by stable id. Reopening a saved item never
+ * regenerates it and never consumes an allowance.
+ */
 import { Router, Response } from 'express';
+import { z } from 'zod';
 import { Prisma } from '@prisma/client';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
 import prisma from '../lib/prisma';
+import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { track } from '../lib/events';
+import { planFor } from '../services/billing/plans';
+import { serialiseRecipe } from '../services/recipe/engine';
 
 const router = Router();
+router.use(authMiddleware);
 
-// GET /api/favorites?type=all|recipe|restaurant|dish|memory
-router.get('/', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+router.get('/', async (req: AuthRequest, res: Response) => {
   const userId = req.userId!;
-  const type = (req.query.type as string) ?? 'all';
-
-  try {
-    const where: Record<string, unknown> = { userId };
-    if (type !== 'all') {
-      where.itemType = type;
-    }
-
-    const favorites = await prisma.favorite.findMany({
-      where,
-      orderBy: { savedAt: 'desc' },
-    });
-
-    // For recipe favorites, join recipe data
-    const enriched = await Promise.all(
-      favorites.map(async (fav: typeof favorites[number]) => {
-        if (fav.itemType === 'recipe') {
-          const recipe = await prisma.generatedRecipe.findUnique({
-            where: { id: fav.itemId },
-          });
-          return { ...fav, recipe };
+  const type = typeof req.query.type === 'string' && req.query.type !== 'all' ? req.query.type : undefined;
+  const favs = await prisma.favorite.findMany({ where: { userId, ...(type ? { itemType: type } : {}) }, orderBy: { savedAt: 'desc' } });
+  const recipeIds = favs.filter((f) => f.itemType === 'recipe').map((f) => f.itemId);
+  const placeIds = favs.filter((f) => f.itemType === 'place').map((f) => f.itemId);
+  const [recipes, places, { limits }] = await Promise.all([
+    prisma.generatedRecipe.findMany({ where: { id: { in: recipeIds }, userId } }),
+    prisma.place.findMany({ where: { id: { in: placeIds } } }),
+    planFor(userId),
+  ]);
+  const rById = new Map(recipes.map((r) => [r.id, r]));
+  const pById = new Map(places.map((p) => [p.id, p]));
+  res.json({
+    favorites: favs
+      .map((f) => {
+        if (f.itemType === 'recipe') {
+          const r = rById.get(f.itemId);
+          return r ? { id: f.id, itemType: 'recipe', itemId: f.itemId, savedAt: f.savedAt, recipe: serialiseRecipe(r) } : null;
         }
-        return fav;
+        if (f.itemType === 'place') {
+          const p = pById.get(f.itemId);
+          return p
+            ? {
+                id: f.id, itemType: 'place', itemId: f.itemId, savedAt: f.savedAt,
+                place: { id: p.id, name: p.name, isDemo: p.isDemo, cuisine: p.cuisine, city: p.city, address: p.address, priceLevel: p.priceLevel, closedPermanently: p.businessStatus === 'CLOSED_PERMANENTLY', fetchedAt: p.fetchedAt },
+              }
+            : null;
+        }
+        return { id: f.id, itemType: f.itemType, itemId: f.itemId, savedAt: f.savedAt, metadata: f.metadata };
       })
-    );
-
-    res.json({ favorites: enriched });
-  } catch (err) {
-    console.error('Favorites GET error:', err);
-    res.status(500).json({ error: 'Failed to fetch favorites' });
-  }
+      .filter(Boolean),
+    limit: limits.favourites,
+    count: favs.length,
+  });
 });
 
-// POST /api/favorites
-router.post('/', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/', async (req: AuthRequest, res: Response) => {
   const userId = req.userId!;
-  const { itemType, itemId, metadata } = req.body as {
-    itemType: string;
-    itemId: string;
-    metadata?: Record<string, unknown>;
-  };
+  const body = z.object({ itemType: z.enum(['recipe', 'place']), itemId: z.string().min(1).max(40), metadata: z.record(z.unknown()).optional() }).safeParse(req.body);
+  if (!body.success) return void res.status(400).json({ error: 'itemType and itemId are required' });
+  const { itemType, itemId } = body.data;
 
-  if (!itemType || !itemId) {
-    res.status(400).json({ error: 'itemType and itemId are required' });
-    return;
+  // Ownership / existence: you can only save your own recipes and known places.
+  if (itemType === 'recipe' && !(await prisma.generatedRecipe.findFirst({ where: { id: itemId, userId }, select: { id: true } }))) {
+    return void res.status(404).json({ error: 'Recipe not found' });
   }
+  if (itemType === 'place' && !(await prisma.place.findUnique({ where: { id: itemId }, select: { id: true } }))) {
+    return void res.status(404).json({ error: 'Place not found' });
+  }
+  const existing = await prisma.favorite.findUnique({ where: { userId_itemType_itemId: { userId, itemType, itemId } } });
+  if (existing) return void res.json({ favorite: existing });
 
+  const { limits, plan } = await planFor(userId);
+  if (limits.favourites !== null && (await prisma.favorite.count({ where: { userId } })) >= limits.favourites) {
+    return void res.status(402).json({ error: `The free plan keeps ${limits.favourites} saved items. Remove one, or try Reserve.`, code: 'limit_favourites', plan, limit: limits.favourites });
+  }
   try {
-    // Subscription gate: free tier max 10 favorites
-    const [totalCount, subscription] = await Promise.all([
-      prisma.favorite.count({ where: { userId } }),
-      prisma.subscription.findUnique({ where: { userId } }),
-    ]);
-
-    const subStatus = subscription?.status ?? 'free';
-    if (totalCount >= 10 && subStatus === 'free') {
-      res.status(402).json({ gated: true, feature: 'favorites' });
-      return;
-    }
-
-    // Check if already favorited (idempotent)
-    const existing = await prisma.favorite.findFirst({
-      where: { userId, itemType, itemId },
-    });
-
-    if (existing) {
-      res.json({ favorite: existing });
-      return;
-    }
-
-    const favorite = await prisma.favorite.create({
-      data: {
-        userId,
-        itemType,
-        itemId,
-        metadata: (metadata ?? Prisma.JsonNull) as Prisma.InputJsonValue,
-      },
-    });
-
+    const favorite = await prisma.favorite.create({ data: { userId, itemType, itemId, metadata: (body.data.metadata ?? Prisma.JsonNull) as Prisma.InputJsonValue } });
+    track(userId, 'saved', { itemType });
     res.status(201).json({ favorite });
-  } catch (err) {
-    console.error('Favorites POST error:', err);
-    res.status(500).json({ error: 'Failed to save favorite' });
+  } catch (e) {
+    // Concurrent double-tap: the unique index wins, return the existing row.
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+      return void res.json({ favorite: await prisma.favorite.findUnique({ where: { userId_itemType_itemId: { userId, itemType, itemId } } }) });
+    }
+    throw e;
   }
 });
 
-// DELETE /api/favorites/:id
-router.delete('/:id', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
-  const userId = req.userId!;
-  const { id } = req.params;
+router.delete('/item/:itemType/:itemId', async (req: AuthRequest, res: Response) => {
+  const r = await prisma.favorite.deleteMany({ where: { userId: req.userId!, itemType: req.params.itemType, itemId: req.params.itemId } });
+  res.json({ success: true, removed: r.count });
+});
 
-  try {
-    const existing = await prisma.favorite.findFirst({ where: { id, userId } });
-    if (!existing) {
-      res.status(404).json({ error: 'Favorite not found' });
-      return;
-    }
-
-    await prisma.favorite.delete({ where: { id } });
-    res.json({ success: true });
-  } catch (err) {
-    console.error('Favorites DELETE error:', err);
-    res.status(500).json({ error: 'Failed to delete favorite' });
-  }
+router.delete('/:id', async (req: AuthRequest, res: Response) => {
+  const r = await prisma.favorite.deleteMany({ where: { id: req.params.id, userId: req.userId! } });
+  if (!r.count) return void res.status(404).json({ error: 'Favorite not found' });
+  res.json({ success: true });
 });
 
 export default router;

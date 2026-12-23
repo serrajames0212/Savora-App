@@ -1,254 +1,271 @@
+/**
+ * Discover: real places only. Venue facts come from the places provider; the
+ * ranking engine supplies fit and reasons. When no provider is configured the
+ * response says so rather than inventing venues.
+ */
 import { Router, Response } from 'express';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
-import { anthropic } from '../lib/anthropic';
+import { z } from 'zod';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma';
-import { checkDietaryGuardrails } from '../services/dietary/guardrail';
-import { checkAndTriggerEvolution } from '../services/genome/evolutionTrigger';
+import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { track } from '../lib/events';
+import { placesProvider } from '../services/places';
+import { gazetteerById, searchGazetteer } from '../services/places/gazetteer';
+import { collectPlaces, evaluate, MIN_GOOD_POOL, PAGE_SIZE, placeCard, type EvaluatedPlace, type SearchParams } from '../services/places/discovery';
+import { ProviderUnavailableError, type CityRef, type PlacesProvider } from '../services/places/types';
+import { checkAllowance, consumeAllowance } from '../services/billing/plans';
+import { normaliseCuisine } from '../services/taste/dimensions';
+import { openStatusAt, zonedInstant, type OpeningHours } from '../services/places/hours';
 
 const router = Router();
+router.use(authMiddleware);
 
-// In-memory cache for suggestions (per userId, 24h)
-const suggestionsCache = new Map<string, { cities: string[]; expiresAt: number }>();
-
-interface SuggestedDish {
-  dishName: string;
-  slug: string;
-  flavorProfile: string[];
-  whyThisFits: string;
-  dietaryCompliance: string;
-  confidence: number;
+function unavailable(res: Response) {
+  res.status(503).json({
+    error: 'Restaurant search is not available right now.',
+    code: 'provider_unavailable',
+    detail: 'No places provider is configured. Paliato will not invent restaurants.',
+  });
 }
 
-interface Restaurant {
-  name: string;
-  slug: string;
-  cuisine: string;
-  atmosphere: string[];
-  matchScore: number;
-  whyThisFits: string;
-  suggestedDishes: SuggestedDish[];
-}
+router.get('/provider', (_req, res) => {
+  const p = placesProvider();
+  res.json({ available: !!p, provider: p?.name ?? null, isDemo: p?.isDemo ?? false, attribution: p?.attribution ?? null });
+});
 
-interface CityResult {
-  cityIdentity: string;
-  seasonalNote: string;
-  restaurants: Restaurant[];
-  limitedCoverageNote: string | null;
-}
-
-// POST /api/discovery/city
-router.post('/city', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
-  const userId = req.userId!;
-  const { city } = req.body as { city: string };
-
-  if (!city) {
-    res.status(400).json({ error: 'city is required' });
-    return;
-  }
-
+router.get('/cities', async (req: AuthRequest, res: Response) => {
+  const q = String(req.query.q ?? '').slice(0, 80);
+  const p = placesProvider();
+  if (!p) return unavailable(res);
+  if (q.trim().length < 2) return void res.json({ suggestions: [] });
   try {
-    // Subscription gate
-    const today = new Date().toISOString().slice(0, 10);
-    const [dailyUsage, subscription] = await Promise.all([
-      prisma.dailyUsage.findUnique({ where: { userId_date: { userId, date: today } } }),
-      prisma.subscription.findUnique({ where: { userId } }),
-    ]);
-
-    const subStatus = subscription?.status ?? 'free';
-    if ((dailyUsage?.citySearches ?? 0) >= 2 && subStatus === 'free') {
-      res.status(402).json({ gated: true, feature: 'city_search' });
-      return;
-    }
-
-    // Load profiles
-    const [dietaryProfile, culinaryIdentityGenome, flavorGenome] = await Promise.all([
-      prisma.dietaryProfile.findUnique({ where: { userId } }),
-      prisma.culinaryIdentityGenome.findUnique({ where: { userId } }),
-      prisma.flavorGenome.findUnique({ where: { userId } }),
-    ]);
-
-    const systemPrompt = `You are Paliato's Discovery Intelligence Engine. Generate personalized restaurant and dish recommendations for a user visiting a specific city. You MUST respect all dietary restrictions — any dish violating them must not appear. Apply the two-stage genome matching: Culinary Identity Genome for restaurants (atmosphere, cuisine style, identity alignment), Flavor Genome for dishes (flavor axis matching).
-
-Be honest about match scores — do not inflate them. If you have limited knowledge of a city, say so in limitedCoverageNote.
-
-Respond ONLY with valid JSON. No markdown, no explanation.`;
-
-    const userMessage = `CITY: ${city}
-CULINARY IDENTITY GENOME: ${JSON.stringify(culinaryIdentityGenome)}
-FLAVOR GENOME: ${JSON.stringify(flavorGenome)}
-DIETARY PROFILE: ${JSON.stringify(dietaryProfile)}
-
-Return this exact schema:
-{
-  "cityIdentity": string,
-  "seasonalNote": string,
-  "restaurants": [
-    {
-      "name": string,
-      "slug": string,
-      "cuisine": string,
-      "atmosphere": string[],
-      "matchScore": number,
-      "whyThisFits": string,
-      "suggestedDishes": [
-        {
-          "dishName": string,
-          "slug": string,
-          "flavorProfile": string[],
-          "whyThisFits": string,
-          "dietaryCompliance": string,
-          "confidence": number
-        }
-      ]
-    }
-  ],
-  "limitedCoverageNote": string | null
-}
-
-Max 5 restaurants, max 3 dishes per restaurant.`;
-
-    let result: CityResult | null = null;
-    const maxAttempts = 3;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      let raw: CityResult;
-      try {
-        const response = await anthropic.messages.create({
-          model: 'claude-sonnet-4-20250514',
-          max_tokens: 4000,
-          temperature: 0.5,
-          system: systemPrompt,
-          messages: [{ role: 'user', content: userMessage }],
-        });
-
-        const content = response.content[0];
-        if (content.type !== 'text') throw new Error('Unexpected response type');
-        const text = content.text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
-        raw = JSON.parse(text) as CityResult;
-      } catch (parseErr) {
-        if (attempt === maxAttempts - 1) throw parseErr;
-        continue;
-      }
-
-      // Run dietary guardrail on all dishes
-      const profile = {
-        restrictions: dietaryProfile?.restrictions ?? [],
-        dislikes: dietaryProfile?.dislikes ?? [],
-      };
-
-      const filteredRestaurants = raw.restaurants.map((restaurant) => {
-        const filteredDishes = restaurant.suggestedDishes.filter((dish) => {
-          // Build a fake ingredient structure from dish name + flavorProfile
-          const ingredients = [
-            { name: dish.dishName, note: dish.flavorProfile.join(' ') },
-            ...dish.flavorProfile.map((fp) => ({ name: fp, note: '' })),
-          ];
-          const guardrailResult = checkDietaryGuardrails({ ingredients }, profile);
-          return guardrailResult.passed;
-        });
-        // Cap matchScore and add isAiGenerated flag
-        const cappedScore = Math.min(restaurant.matchScore, 85);
-        return {
-          ...restaurant,
-          matchScore: cappedScore,
-          suggestedDishes: filteredDishes,
-          isAiGenerated: true,
-        };
-      });
-
-      result = { ...raw, restaurants: filteredRestaurants };
-      break;
-    }
-
-    if (!result) {
-      res.status(500).json({ error: 'Failed to generate city intelligence' });
-      return;
-    }
-
-    // Save to search history
-    await prisma.searchHistory.create({
-      data: { userId, city },
-    });
-
-    // Increment daily usage
-    await prisma.dailyUsage.upsert({
-      where: { userId_date: { userId, date: today } },
-      update: { citySearches: { increment: 1 } },
-      create: { userId, date: today, citySearches: 1 },
-    });
-
-    res.json({ ...result, aiDisclaimer: true });
-
-    // Fire-and-forget evolution trigger
-    checkAndTriggerEvolution(userId, prisma).catch(() => {});
-  } catch (err) {
-    console.error('City discovery error:', err);
-    res.status(500).json({ error: 'Failed to generate city discovery' });
+    res.json({ suggestions: await p.autocomplete(q, typeof req.query.session === 'string' ? req.query.session : null), provider: p.name });
+  } catch (e) {
+    if (e instanceof ProviderUnavailableError) return unavailable(res);
+    throw e;
   }
 });
 
-// GET /api/discovery/suggestions
-router.get('/suggestions', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+async function resolveNeighbours(p: PlacesProvider, city: CityRef): Promise<{ id: string; name: string }[]> {
+  if (city.neighbours?.length) return city.neighbours;
+  // Live provider: use the gazetteer's adjacency by name, resolved through the provider.
+  const g = searchGazetteer(city.name, 3).find((c) => c.countryCode === city.countryCode);
+  if (!g?.neighbours?.length) return [];
+  const out: { id: string; name: string }[] = [];
+  for (const nid of g.neighbours) {
+    const n = gazetteerById(nid);
+    if (!n) continue;
+    const s = (await p.autocomplete(`${n.name}, ${n.country}`).catch(() => []))[0];
+    if (s) out.push({ id: s.id, name: n.name });
+  }
+  return out;
+}
+
+const searchSchema = z.object({
+  cityId: z.string().min(1).max(300),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  time: z.string().regex(/^\d{2}:\d{2}$/).default('20:00'),
+  partySize: z.number().int().min(1).max(20).default(2),
+  budgetPerPerson: z.number().min(0).max(2000).nullable().default(null),
+  occasion: z.string().max(30).nullable().default(null),
+  cuisine: z.string().max(40).nullable().default(null),
+  openAtTime: z.boolean().default(true),
+  includeNeighbours: z.array(z.string().max(300)).max(4).default([]),
+  sessionToken: z.string().max(100).optional(),
+});
+
+function localDate(tz: string): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+async function sessionResponse(userId: string, sessionId: string) {
+  const s = await prisma.discoverySession.findFirst({ where: { id: sessionId, userId } });
+  if (!s) return null;
+  const meta = s.params as unknown as { params: SearchParams; excluded: Record<string, number>; neighbours: { id: string; name: string }[]; validCount: number; cards: Record<string, ReturnType<typeof placeCard>> };
+  const shown = s.seenIds.map((id) => meta.cards[id]).filter(Boolean);
+  const remaining = s.placeIds.filter((id) => !s.seenIds.includes(id)).length;
+  const city = s.city as unknown as CityRef & { label: string; providerName: string; isDemo: boolean };
+  const lastPage = shown.slice(Math.max(0, Math.floor((shown.length - 1) / PAGE_SIZE) * PAGE_SIZE));
+  return {
+    sessionId: s.id,
+    city: { id: city.id, name: city.name, country: city.country, label: city.label, timeZone: city.timeZone },
+    provider: { name: city.providerName, isDemo: city.isDemo, note: s.providerNote },
+    params: meta.params,
+    results: lastPage,
+    page: Math.ceil(shown.length / PAGE_SIZE),
+    remaining,
+    validCount: meta.validCount,
+    excluded: meta.excluded,
+    shortfall:
+      meta.validCount < MIN_GOOD_POOL
+        ? {
+            message: `We found ${meta.validCount} ${city.isDemo ? 'demo' : 'verified'} restaurant${meta.validCount === 1 ? '' : 's'} open in ${city.name}${meta.params.openAtTime ? ` at ${meta.params.time}` : ''}. We only show places inside ${city.name}.`,
+            neighbours: meta.neighbours.filter((n) => !meta.params.includeNeighbours.includes(n.id)),
+          }
+        : null,
+  };
+}
+
+router.post('/search', async (req: AuthRequest, res: Response) => {
   const userId = req.userId!;
+  const parsed = searchSchema.safeParse(req.body);
+  if (!parsed.success) return void res.status(400).json({ error: 'Please check the search details.' });
+  const p = placesProvider();
+  if (!p) return unavailable(res);
+  const { loadProfile } = await import('../services/taste/store');
+  if (!(await loadProfile(userId))) return void res.status(409).json({ error: 'Finish your Taste Genome first, so we can rank places for you.', needsOnboarding: true });
+
+  const allowance = await checkAllowance(userId, 'city');
+  if (!allowance.allowed) {
+    return void res.status(402).json({ error: `You have used today's ${allowance.limit} city searches on the free plan.`, code: 'limit_city', used: allowance.used, limit: allowance.limit });
+  }
 
   try {
-    // Check cache
-    const cached = suggestionsCache.get(userId);
-    if (cached && cached.expiresAt > Date.now()) {
-      res.json({ cities: cached.cities });
-      return;
+    const city = await p.resolveCity(parsed.data.cityId, parsed.data.sessionToken ?? null);
+    if (!city) return void res.status(404).json({ error: 'We could not find that place. Please pick it from the list.' });
+    const neighbours = await resolveNeighbours(p, city);
+    const extra: CityRef[] = [];
+    for (const nid of parsed.data.includeNeighbours) {
+      if (!neighbours.some((n) => n.id === nid)) continue; // only offered neighbours, never silent expansion
+      const n = await p.resolveCity(nid);
+      if (n) extra.push(n);
     }
+    const params: SearchParams = {
+      date: parsed.data.date ?? localDate(city.timeZone),
+      time: parsed.data.time,
+      partySize: parsed.data.partySize,
+      budgetPerPerson: parsed.data.budgetPerPerson,
+      occasion: parsed.data.occasion,
+      cuisine: normaliseCuisine(parsed.data.cuisine),
+      openAtTime: parsed.data.openAtTime,
+      includeNeighbours: extra.map((c) => c.id),
+    };
+    const cities = [city, ...extra];
+    const { places } = await collectPlaces(p, cities, params.cuisine);
+    const { results, excluded } = await evaluate(userId, city, cities, places, params);
 
-    const culinaryIdentityGenome = await prisma.culinaryIdentityGenome.findUnique({ where: { userId } });
-
-    const response = await anthropic.messages.create({
-      model: 'claude-sonnet-4-20250514',
-      max_tokens: 500,
-      temperature: 0.5,
-      messages: [
-        {
-          role: 'user',
-          content: `Based on this Culinary Identity Genome, suggest 4 cities that would perfectly match this person's food identity. Return JSON: { "cities": string[] }
-
-Culinary Identity Genome: ${JSON.stringify(culinaryIdentityGenome)}`,
-        },
-      ],
+    const cards: Record<string, ReturnType<typeof placeCard>> = {};
+    for (const r of results) cards[r.place.id] = placeCard(r);
+    const first = results.slice(0, PAGE_SIZE).map((r) => r.place.id);
+    const label = [city.name, city.country !== city.name ? city.country : null].filter(Boolean).join(', ');
+    const session = await prisma.discoverySession.create({
+      data: {
+        userId,
+        city: { ...city, label, providerName: p.name, isDemo: p.isDemo } as unknown as Prisma.InputJsonValue,
+        params: { params, excluded, neighbours, validCount: results.length, cards } as unknown as Prisma.InputJsonValue,
+        placeIds: results.map((r) => r.place.id),
+        seenIds: first,
+        providerNote: p.isDemo ? 'These restaurants are made up for testing the app, and are labelled “Demo”. Real restaurants appear once a live places service is connected.' : p.attribution,
+      },
     });
-
-    const content = response.content[0];
-    if (content.type !== 'text') throw new Error('Unexpected response type');
-    const text = content.text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```\s*$/i, '').trim();
-    const parsed = JSON.parse(text) as { cities: string[] };
-
-    // Cache for 24h
-    suggestionsCache.set(userId, {
-      cities: parsed.cities,
-      expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-    });
-
-    res.json({ cities: parsed.cities });
-  } catch (err) {
-    console.error('Suggestions error:', err);
-    res.status(500).json({ error: 'Failed to get suggestions' });
+    if (results.length > 0) await consumeAllowance(userId, 'city');
+    else track(userId, 'search_failed', { reason: 'no_valid_results' });
+    res.json(await sessionResponse(userId, session.id));
+  } catch (e) {
+    if (e instanceof ProviderUnavailableError) {
+      track(userId, 'search_failed', { reason: 'provider' });
+      return void res.status(503).json({ error: 'The restaurant provider did not respond. Please try again.', code: 'provider_error', retryable: e.retryable });
+    }
+    throw e;
   }
 });
 
-// GET /api/discovery/recent
-router.get('/recent', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+router.get('/sessions/recent', async (req: AuthRequest, res: Response) => {
+  const rows = await prisma.discoverySession.findMany({ where: { userId: req.userId! }, orderBy: { createdAt: 'desc' }, take: 5 });
+  res.json({ sessions: rows.map((r) => ({ id: r.id, city: (r.city as { label?: string }).label ?? '', createdAt: r.createdAt, count: r.placeIds.length })) });
+});
+
+router.get('/sessions/:id', async (req: AuthRequest, res: Response) => {
+  const s = await sessionResponse(req.userId!, req.params.id);
+  if (!s) return void res.status(404).json({ error: 'Not found' });
+  res.json(s);
+});
+
+/** "Show Me Different Restaurants": the next unseen ranked page. No new search, no allowance. */
+router.post('/sessions/:id/different', async (req: AuthRequest, res: Response) => {
   const userId = req.userId!;
-
-  try {
-    const recent = await prisma.searchHistory.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-    });
-
-    res.json({ cities: recent.map((r: { city: string }) => r.city) });
-  } catch (err) {
-    console.error('Recent searches error:', err);
-    res.status(500).json({ error: 'Failed to get recent searches' });
+  const s = await prisma.discoverySession.findFirst({ where: { id: req.params.id, userId } });
+  if (!s) return void res.status(404).json({ error: 'Not found' });
+  const unseen = s.placeIds.filter((id) => !s.seenIds.includes(id));
+  if (unseen.length === 0) {
+    const body = await sessionResponse(userId, s.id);
+    return void res.json({ ...body, results: [], exhausted: true, message: 'You have seen every verified restaurant that matches this search.' });
   }
+  await prisma.discoverySession.update({ where: { id: s.id }, data: { seenIds: [...s.seenIds, ...unseen.slice(0, PAGE_SIZE)] } });
+  res.json({ ...(await sessionResponse(userId, s.id)), exhausted: false });
 });
 
+// ─── place detail (stable id) ─────────────────────────────────────────────
+
+export const placesRouter = Router();
+/** Photo proxy: keeps the provider key on the server. */
+placesRouter.get('/:id/photo/:n', async (req: AuthRequest, res: Response) => {
+  const place = await prisma.place.findUnique({ where: { id: req.params.id } });
+  const photos = (place?.photos ?? []) as { ref: string }[];
+  const ph = photos[Number(req.params.n)];
+  const p = placesProvider();
+  if (!place || !ph || !p?.photoUrl || p.name !== place.provider) return void res.status(404).end();
+  const url = await p.photoUrl(ph.ref, 800).catch(() => null);
+  if (!url) return void res.status(404).end();
+  res.redirect(302, url);
+});
+
+placesRouter.use(authMiddleware);
+
+placesRouter.get('/:id', async (req: AuthRequest, res: Response) => {
+  const userId = req.userId!;
+  const place = await prisma.place.findUnique({ where: { id: req.params.id } });
+  if (!place) return void res.status(404).json({ error: 'Not found' });
+  const [{ loadProfile }, { loadConstraints }, { venueGuidance }, { rankVenue }] = await Promise.all([
+    import('../services/taste/store'),
+    import('../services/recipe/engine'),
+    import('../services/places/guidance'),
+    import('../services/taste/ranking'),
+  ]);
+  const profile = await loadProfile(userId);
+  if (!profile) return void res.status(409).json({ error: 'Finish your taste profile first.', needsOnboarding: true });
+  const constraints = await loadConstraints(userId);
+  const attrs = (place.attributes ?? {}) as { formality?: number | null; tags?: string[]; menu?: { source: string; items: import('../services/places/types').MenuItem[] } | null };
+  const tz = place.timeZone ?? 'UTC';
+  const time = typeof req.query.time === 'string' && /^\d{2}:\d{2}$/.test(req.query.time) ? req.query.time : '20:00';
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : localDate(tz);
+  const status = place.businessStatus === 'CLOSED_PERMANENTLY' ? 'closed' : openStatusAt(place.hours as OpeningHours | null, zonedInstant(date, time, tz), tz);
+  const rank = rankVenue(
+    { id: place.id, name: place.name, cuisine: place.cuisine, priceLevel: place.priceLevel, distanceKm: null, openStatus: status, formality: attrs.formality ?? null, tags: attrs.tags ?? [] },
+    profile,
+    { timeLabel: `at ${time}` }
+  );
+  const fav = await prisma.favorite.findFirst({ where: { userId, itemType: 'place', itemId: place.id } });
+  const { describeHours } = await import('../services/places/hours');
+  const dest = place.lat != null && place.lng != null ? `${place.lat},${place.lng}` : encodeURIComponent([place.name, place.address].filter(Boolean).join(', '));
+  track(userId, 'recommendation_opened', { kind: 'place', demo: place.isDemo });
+  res.json({
+    place: {
+      ...placeCard({ place, openStatus: status, distanceKm: null, rank }),
+      businessStatus: place.businessStatus,
+      closedPermanently: place.businessStatus === 'CLOSED_PERMANENTLY',
+      hours: describeHours(place.hours as OpeningHours | null),
+      timeZone: tz,
+      website: place.website,
+      phone: place.phone,
+      reservationUrl: place.reservationUrl,
+      mapsUrl: place.mapsUrl,
+      directionsUrl: place.isDemo ? null : `https://www.google.com/maps/dir/?api=1&destination=${dest}${place.providerPlaceId && place.provider === 'google' ? `&destination_place_id=${place.providerPlaceId}` : ''}`,
+      fetchedAt: place.fetchedAt,
+      saved: !!fav,
+      photos: Array.isArray(place.photos) ? (place.photos as { attribution: string }[]).map((ph, i) => ({ url: `/api/places/${place.id}/photo/${i}`, attribution: ph.attribution })) : [],
+    },
+    guidance: venueGuidance(place.cuisine, attrs.menu ?? null, profile, constraints),
+  });
+});
+
+placesRouter.post('/:id/events', async (req: AuthRequest, res: Response) => {
+  const kind = String(req.body?.kind ?? '');
+  if (kind === 'directions') track(req.userId!, 'directions_requested');
+  else if (kind === 'reservation') track(req.userId!, 'reservation_link_opened');
+  else if (kind === 'visited') track(req.userId!, 'visit_confirmed');
+  res.json({ ok: true });
+});
+
+export type { EvaluatedPlace };
 export default router;

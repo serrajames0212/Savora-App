@@ -11,7 +11,7 @@ router.get('/stats', authMiddleware, async (req: AuthRequest, res: Response): Pr
   try {
     const [recipes, searchHistories, generatedRecipes, recipeDates] = await Promise.all([
       prisma.recipeHistory.count({ where: { userId } }),
-      prisma.searchHistory.findMany({ where: { userId }, select: { city: true } }),
+      prisma.searchHistory.findMany({ where: { userId }, select: { city: true } }).then(async (s) => [...s, ...(await prisma.discoverySession.findMany({ where: { userId }, select: { city: true } })).map((d) => ({ city: String((d.city as { name?: string }).name ?? '') }))]),
       prisma.generatedRecipe.findMany({
         where: { userId },
         select: { cuisineInspiration: true },

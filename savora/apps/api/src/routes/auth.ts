@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { jwtSecret } from '../lib/config';
 import { z } from 'zod';
 import prisma from '../lib/prisma';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
@@ -35,7 +36,7 @@ router.post('/register', async (req: Request, res: Response): Promise<void> => {
   const hashed = await bcrypt.hash(password, 12);
   const user = await prisma.user.create({ data: { email, name, password: hashed } });
 
-  const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET ?? 'secret', { expiresIn: '30d' });
+  const token = jwt.sign({ userId: user.id }, jwtSecret(), { expiresIn: '30d' });
   res.status(201).json({
     user: { id: user.id, email: user.email, name: user.name, onboardingComplete: user.onboardingComplete, createdAt: user.createdAt },
     token,
@@ -62,7 +63,7 @@ router.post('/login', async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
-  const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET ?? 'secret', { expiresIn: '30d' });
+  const token = jwt.sign({ userId: user.id }, jwtSecret(), { expiresIn: '30d' });
   res.json({
     user: { id: user.id, email: user.email, name: user.name, onboardingComplete: user.onboardingComplete, createdAt: user.createdAt },
     token,

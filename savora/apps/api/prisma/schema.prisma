@@ -28,6 +28,9 @@ model User {
   communityPosts         CommunityPost[]
   communityReplies       CommunityReply[]
   restaurantReviews      RestaurantReview[]
+  tasteAnswers           TasteAnswers?
+  tasteEvidence          TasteEvidence[]
+  onboardingProgress     OnboardingProgress?
 }
 
 model DietaryProfile {
@@ -35,6 +38,11 @@ model DietaryProfile {
   userId       String   @unique
   restrictions String[]
   dislikes     String[]
+  /// Strict allergies / exclusions — never relaxed, never inferred to expire.
+  allergies    String[] @default([])
+  /// User explicitly confirmed "none" for allergies and strict exclusions.
+  noneConfirmed Boolean @default(false)
+  updatedAt    DateTime @default(now()) @updatedAt
   user         User     @relation(fields: [userId], references: [id])
 }
 
@@ -54,6 +62,10 @@ model CulinaryIdentityGenome {
   diningAtmospherePreference String[]
   moodFoodRelationship       String
   evolutionNote              String
+  identitySlug               String?
+  secondarySlug              String?
+  traits                     Json?
+  engineVersion              String?
   updatedAt                  DateTime @updatedAt
   user                       User     @relation(fields: [userId], references: [id])
 }
@@ -75,6 +87,10 @@ model FlavorGenome {
   aromaticIntensityScore Float
   dominantFlavors        String[]
   flavorPersonality      String
+  /// Per-dimension confidence 0..1 (0 = unknown). Keyed by engine dimension id.
+  confidence             Json?
+  textures               Json?
+  engineVersion          String?
   updatedAt              DateTime @updatedAt
   user                   User     @relation(fields: [userId], references: [id])
 }
@@ -99,8 +115,19 @@ model GeneratedRecipe {
   flavorProfile      Json
   fingerprint        Json
   source             String   @default("mood")
+  servings           Int      @default(2)
+  equipment          Json?
+  substitutions      Json?
+  sensoryCues        Json?
+  provider           String   @default("anthropic")
+  titleKey           String?
+  fingerprintHash    String?
   createdAt          DateTime @default(now())
   history            RecipeHistory?
+
+  @@index([userId, createdAt])
+  @@index([userId, fingerprintHash])
+  @@index([userId, titleKey])
 }
 
 model RecipeHistory {
@@ -120,6 +147,8 @@ model Favorite {
   metadata Json?
   savedAt  DateTime @default(now())
   user     User     @relation(fields: [userId], references: [id])
+
+  @@unique([userId, itemType, itemId])
 }
 
 model Subscription {
@@ -149,8 +178,30 @@ model MealLog {
   recipeName String
   moodTag    String?
   notes      String?
+  /// cooked | ordered | outside
+  kind       String   @default("cooked")
+  placeId    String?
+  placeName  String?
+  cuisine    String?
+  /// loved | liked | ok | disliked
+  reaction   String?
+  wouldHaveAgain Boolean?
+  /// Restaurant meals: what they ate, in their words
+  dish       String?
+  /// Quick tags; experience tags (service, value…) never become taste
+  tags       String[] @default([])
+  /// false = someone else picked it (group dinner); counts less
+  chosenByMe Boolean  @default(true)
+  occasion   String?
+  feedbackText String?
+  company    String?
+  memory     String?
+  idempotencyKey String? @unique
   loggedAt   DateTime @default(now())
   createdAt  DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@index([userId, loggedAt])
 }
 
 model DailyUsage {
@@ -190,6 +241,9 @@ model ShoppingItem {
   isChecked      Boolean      @default(false)
   sourceRecipeId String?
   sourceTitle    String?
+  quantity       Float?
+  aisle          String?
+  manual         Boolean      @default(false)
   createdAt      DateTime     @default(now())
 }
 
@@ -238,6 +292,8 @@ model RestaurantReview {
   body             String
   visitedAt        DateTime?
   culinaryIdentity String
+  /// Opt-in: show the reviewer's public culinary identity next to the review.
+  showIdentity     Boolean   @default(false)
   createdAt        DateTime  @default(now())
 }
 
@@ -256,4 +312,175 @@ model IngredientSourcingCache {
   data         Json
   expiresAt    DateTime
   createdAt    DateTime @default(now())
+}
+
+// ─── Paliato comparison build additions ─────────────────────────────────────
+
+/// What the person told us during onboarding (stated facts). Never overwritten
+/// by inference; revisions append a new version and keep history in snapshots.
+model TasteAnswers {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  version     Int      @default(1)
+  answers     Json
+  completedAt DateTime?
+  /// First time onboarding was completed; the one redo is allowed for 7 days after it.
+  firstCompletedAt DateTime?
+  /// When the one Taste Genome redo was used (null = still available).
+  redoUsedAt  DateTime?
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id])
+}
+
+/// "How was it?" prompts: after "Going here" on a place, or a recipe started in Cook Mode.
+model CheckIn {
+  id          String   @id @default(cuid())
+  userId      String
+  /// place | recipe
+  kind        String
+  placeId     String?
+  placeName   String?
+  cuisine     String?
+  recipeId    String?
+  recipeTitle String?
+  /// When to ask (the next day)
+  dueAt       DateTime
+  /// open | answered | skipped
+  status      String   @default("open")
+  mealLogId   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId, status])
+}
+
+/// Server-side onboarding progress so an interrupted session resumes on any device.
+model OnboardingProgress {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  step      Int      @default(0)
+  answers   Json
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id])
+}
+
+/// Evidence ledger. The current genome is always recomputed from stated answers
+/// plus active (non-revoked) evidence, so any correction or deletion is reversible.
+model TasteEvidence {
+  id             String    @id @default(cuid())
+  userId         String
+  /// stated | correction | feedback | behaviour | context
+  kind           String
+  /// onboarding | meal_log | edit | save | search | dismiss
+  source         String
+  sourceId       String?
+  /// e.g. flavor.smokeChar, cuisine.japanese, texture.crisp, budget
+  dimension      String
+  delta          Float
+  weight         Float
+  note           String?
+  engineVersion  String
+  idempotencyKey String?   @unique
+  revokedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  user           User      @relation(fields: [userId], references: [id])
+
+  @@index([userId, revokedAt])
+  @@index([userId, sourceId])
+}
+
+/// A stable reference to a venue from a provider. Only permitted fields are kept.
+model Place {
+  id              String   @id @default(cuid())
+  provider        String
+  providerPlaceId String
+  isDemo          Boolean  @default(false)
+  name            String
+  address         String?
+  neighbourhood   String?
+  city            String?
+  country         String?
+  lat             Float?
+  lng             Float?
+  cuisine         String?
+  types           String[] @default([])
+  priceLevel      Int?
+  rating          Float?
+  ratingCount     Int?
+  businessStatus  String?
+  hours           Json?
+  timeZone        String?
+  website         String?
+  mapsUrl         String?
+  phone           String?
+  reservationUrl  String?
+  photos          Json?
+  attributes      Json?
+  attribution     String?
+  fetchedAt       DateTime @default(now())
+
+  @@unique([provider, providerPlaceId])
+}
+
+/// One discovery query (city + context). Paging and "different restaurants" reuse it
+/// without consuming another search allowance.
+model DiscoverySession {
+  id          String   @id @default(cuid())
+  userId      String
+  city        Json
+  params      Json
+  placeIds    String[] @default([])
+  seenIds     String[] @default([])
+  providerNote String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId, createdAt])
+}
+
+model CookProgress {
+  id        String   @id @default(cuid())
+  userId    String
+  recipeId  String
+  step      Int      @default(0)
+  servings  Int?
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, recipeId])
+}
+
+/// Idempotency keys for retried writes (shopping additions etc.).
+model RequestKey {
+  key       String   @id
+  userId    String
+  result    Json?
+  createdAt DateTime @default(now())
+}
+
+/// Privacy-conscious product events (no notes, no precise location).
+model AnalyticsEvent {
+  id        String   @id @default(cuid())
+  userId    String?
+  name      String
+  props     Json?
+  createdAt DateTime @default(now())
+
+  @@index([name, createdAt])
+  @@index([userId, createdAt])
+}
+
+model ProcessedWebhook {
+  id        String   @id
+  type      String
+  createdAt DateTime @default(now())
+}
+
+model UserBlock {
+  id        String   @id @default(cuid())
+  userId    String
+  blockedId String
+  createdAt DateTime @default(now())
+
+  @@unique([userId, blockedId])
 }
